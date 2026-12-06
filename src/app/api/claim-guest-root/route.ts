@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerUser, supabaseAdmin } from "@/lib/supabase/server";
+import { getServerUser } from "@/lib/supabase/server";
 import { RootsCardSchema, validateRootsCardIntegrity } from "@/lib/schema";
 import { StoredRoot, Lens } from "@/types/roots";
+import { persistRootGraphToSupabase } from "@/lib/persistence/roots-db";
 
 export const dynamic = "force-dynamic";
 
@@ -60,8 +61,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Construct Stored Root
-    const rootId = body.id || `root_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    // 3. Construct Stored Root (never allow caller to supply arbitrary existing root IDs)
+    const isSafeGuestId =
+      typeof body.id === "string" && /^guest_[a-zA-Z0-9_-]{4,64}$/.test(body.id);
+    const rootId = isSafeGuestId
+      ? body.id
+      : `root_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const rootTitle = title || validatedCard.title;
     const createdAt = new Date().toISOString();
 
@@ -79,81 +84,28 @@ export async function POST(req: NextRequest) {
       createdAt,
     };
 
-    // 4. Ensure profile exists in Supabase
-    await supabaseAdmin.from("profiles").upsert(
-      {
-        id: user.id,
-        updated_at: createdAt,
-      },
-      { onConflict: "id" }
-    );
+    // 4. Atomically persist profile, root, claims, and sources
+    const persistRes = await persistRootGraphToSupabase({
+      userId: user.id,
+      root: storedRoot,
+    });
 
-    // 5. Insert Root into Supabase
-    const { error: rootError } = await supabaseAdmin.from("roots").upsert(
-      {
-        id: storedRoot.id,
-        user_id: user.id,
-        parent_id: null,
-        depth: 0,
-        input_kind: storedRoot.inputKind,
-        title: storedRoot.title,
-        input_text: storedRoot.inputText || null,
-        image_url: storedRoot.imagePath || null,
-        card: storedRoot.card,
-        visual: storedRoot.visual || null,
-        prompt_version: "v4.0",
-        model: "gemini-3.8-flash",
-        status: "ready",
-        created_at: createdAt,
-      },
-      { onConflict: "id" }
-    );
-
-    if (rootError) {
-      console.error("Failed to insert claimed root into Supabase:", rootError);
+    if (!persistRes.ok) {
       return NextResponse.json(
-        { error: "Failed to persist claimed root to cloud database.", details: rootError.message },
-        { status: 500 }
+        {
+          error: persistRes.error || "Failed to persist claimed root to cloud database.",
+          code: persistRes.code || "PERSISTENCE_FAILED",
+          persistedInCloud: false,
+        },
+        { status: persistRes.status || 500 }
       );
-    }
-
-    // 6. Insert Claims & Sources
-    if (Array.isArray(validatedCard.claims)) {
-      for (const claim of validatedCard.claims) {
-        const claimDbId = `${storedRoot.id}_${claim.id}`;
-        await supabaseAdmin.from("claims").upsert(
-          {
-            id: claimDbId,
-            root_id: storedRoot.id,
-            user_id: user.id,
-            local_id: claim.id,
-            text: claim.text,
-            claim_type: claim.status === "established" ? "fact" : claim.status,
-            evidence_status: claim.evidenceStatus || "unverified",
-            created_at: createdAt,
-          },
-          { onConflict: "id" }
-        );
-
-        if (Array.isArray(claim.sources)) {
-          for (const src of claim.sources) {
-            await supabaseAdmin.from("claim_sources").insert({
-              claim_id: claimDbId,
-              user_id: user.id,
-              title: src.title,
-              url: src.url,
-              retrieved_at: src.retrievedAt || createdAt,
-              excerpt: src.excerpt || null,
-            });
-          }
-        }
-      }
     }
 
     return NextResponse.json({
       success: true,
+      persistedInCloud: true,
       message: "Guest root successfully claimed and planted into your Tree.",
-      root: storedRoot,
+      root: { ...storedRoot, syncState: "synced", lastSyncedAt: createdAt },
     });
   } catch (err: any) {
     console.error("Error claiming guest root:", err);

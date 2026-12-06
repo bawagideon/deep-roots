@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerUser, supabaseAdmin } from "@/lib/supabase/server";
 import { StoredRoot, GraphEdge, Lens } from "@/types/roots";
 import { RootsCardSchema, validateRootsCardIntegrity } from "@/lib/schema";
-import { createHash } from "crypto";
+import { persistRootGraphToSupabase, persistEdgesToSupabase } from "@/lib/persistence/roots-db";
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +61,8 @@ export async function GET(req: NextRequest) {
       lenses: (r.card?.lenses as Lens[]) || [],
       visual: r.visual || undefined,
       createdAt: r.created_at,
+      syncState: "synced",
+      lastSyncedAt: r.created_at,
     }));
 
     // Format edges
@@ -107,7 +109,31 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json().catch(() => null);
-    if (!body || !body.root) {
+    if (!body) {
+      return NextResponse.json(
+        { error: "Invalid payload: missing request body.", code: "BAD_REQUEST" },
+        { status: 400 }
+      );
+    }
+
+    const edges: GraphEdge[] = Array.isArray(body.edges) ? body.edges : [];
+
+    // Support edge-only cloud sync when root was already persisted directly by /api/scan
+    if (!body.root && edges.length > 0) {
+      const edgesRes = await persistEdgesToSupabase(user.id, edges);
+      if (!edgesRes.ok) {
+        return NextResponse.json(
+          { error: edgesRes.error, code: "PERSISTENCE_FAILED", persistedInCloud: false },
+          { status: 500 }
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        persistedInCloud: true,
+      });
+    }
+
+    if (!body.root) {
       return NextResponse.json(
         { error: "Invalid payload: missing root object.", code: "BAD_REQUEST" },
         { status: 400 }
@@ -115,7 +141,6 @@ export async function POST(req: NextRequest) {
     }
 
     const root: StoredRoot = body.root;
-    const edges: GraphEdge[] = Array.isArray(body.edges) ? body.edges : [];
 
     // Basic structural checks
     if (!root.id || typeof root.id !== "string" || !root.title || !root.card) {
@@ -150,216 +175,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. ROOT OWNERSHIP COLLISION GUARD (P0 Blocker)
-    // Check if a root with this ID already exists. If owned by another user, REJECT!
-    const { data: existingRoot, error: checkError } = await supabaseAdmin
-      .from("roots")
-      .select("id, user_id")
-      .eq("id", root.id)
-      .maybeSingle();
+    // 2. Authoritative Ownership, Parent Verification & Atomic Graph Persistence
+    const result = await persistRootGraphToSupabase({
+      userId: user.id,
+      root: { ...root, card: parsedCard.data },
+      edges,
+    });
 
-    if (checkError) {
-      console.error("Database error checking existing root ownership:", checkError.message);
-      return NextResponse.json(
-        { error: "Failed to verify root ownership", code: "DATABASE_ERROR" },
-        { status: 500 }
-      );
-    }
-
-    if (existingRoot && existingRoot.user_id !== user.id) {
+    if (!result.ok) {
       return NextResponse.json(
         {
-          error: "Forbidden: Cannot overwrite or reassign a discovery owned by another account.",
-          code: "FORBIDDEN",
-        },
-        { status: 403 }
-      );
-    }
-
-    // 3. PARENT ROOT OWNERSHIP GUARD
-    // If a parentId is provided, verify it exists and is owned by the same user
-    if (root.parentId) {
-      const { data: parentRoot, error: parentCheckError } = await supabaseAdmin
-        .from("roots")
-        .select("id, user_id")
-        .eq("id", root.parentId)
-        .maybeSingle();
-
-      if (parentCheckError || !parentRoot) {
-        return NextResponse.json(
-          { error: "Parent root does not exist", code: "INVALID_PARENT" },
-          { status: 400 }
-        );
-      }
-
-      if (parentRoot.user_id !== user.id) {
-        return NextResponse.json(
-          { error: "Forbidden: Parent root belongs to another account", code: "FORBIDDEN_PARENT" },
-          { status: 403 }
-        );
-      }
-    }
-
-    // 4. Ensure user profile exists in Supabase
-    const { error: profileError } = await supabaseAdmin.from("profiles").upsert(
-      {
-        id: user.id,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "id" }
-    );
-
-    if (profileError) {
-      console.error("Profile upsert notice:", profileError.message);
-    }
-
-    // 5. Upsert Root
-    const { error: rootError } = await supabaseAdmin.from("roots").upsert(
-      {
-        id: root.id,
-        user_id: user.id,
-        parent_id: root.parentId || null,
-        depth: root.depth || 0,
-        input_kind: root.inputKind || "text",
-        title: root.title,
-        input_text: root.inputText || null,
-        image_url: root.imagePath || null,
-        card: root.card,
-        visual: root.visual || null,
-        prompt_version: root.card.promptVersion || "v3.0",
-        model: root.card.modelUsed || "gemini-3.8-flash",
-        status: "ready",
-        created_at: root.createdAt || new Date().toISOString(),
-      },
-      { onConflict: "id" }
-    );
-
-    if (rootError) {
-      console.error("Failed to persist root in Supabase:", rootError.message);
-      return NextResponse.json(
-        {
-          error: "Failed to save root discovery to cloud",
-          code: "PERSISTENCE_FAILED",
+          error: result.error || "Failed to persist root discovery to cloud",
+          code: result.code || "PERSISTENCE_FAILED",
           persistedInCloud: false,
         },
-        { status: 500 }
+        { status: result.status || 500 }
       );
-    }
-
-    // 6. Upsert Claims & Claim Sources (Idempotent & Verified)
-    if (Array.isArray(root.card.claims)) {
-      for (const claim of root.card.claims) {
-        const claimDbId = `${root.id}_${claim.id}`;
-        const claimType =
-          claim.status === "established"
-            ? "fact"
-            : claim.status === "open_question"
-            ? "open_question"
-            : "interpretation";
-
-        const { error: claimError } = await supabaseAdmin.from("claims").upsert(
-          {
-            id: claimDbId,
-            root_id: root.id,
-            user_id: user.id,
-            local_id: claim.id,
-            text: claim.text,
-            claim_type: claimType,
-            evidence_status: claim.evidenceStatus || "unverified",
-            created_at: new Date().toISOString(),
-          },
-          { onConflict: "id" }
-        );
-
-        if (claimError) {
-          console.error(`Failed to persist claim ${claimDbId}:`, claimError.message);
-          return NextResponse.json(
-            {
-              error: "Failed to persist dependent claims",
-              code: "PERSISTENCE_FAILED",
-              persistedInCloud: false,
-            },
-            { status: 500 }
-          );
-        }
-
-        // Sources: Use deterministic ID for idempotent upserting (prevents duplicate sources on re-sync)
-        if (Array.isArray(claim.sources)) {
-          for (const src of claim.sources) {
-            const urlHash = createHash("sha256").update(src.url || "").digest("hex").slice(0, 10);
-            const sourceDbId = `${claimDbId}_src_${urlHash}`;
-
-            const { error: sourceError } = await supabaseAdmin.from("claim_sources").upsert(
-              {
-                id: sourceDbId,
-                claim_id: claimDbId,
-                user_id: user.id,
-                title: src.title,
-                url: src.url,
-                retrieved_at: src.retrievedAt || new Date().toISOString(),
-                excerpt: src.excerpt || null,
-              },
-              { onConflict: "id" }
-            );
-
-            if (sourceError) {
-              console.error(`Failed to persist claim source ${sourceDbId}:`, sourceError.message);
-              return NextResponse.json(
-                {
-                  error: "Failed to persist dependent claim sources",
-                  code: "PERSISTENCE_FAILED",
-                  persistedInCloud: false,
-                },
-                { status: 500 }
-              );
-            }
-          }
-        }
-      }
-    }
-
-    // 7. Upsert Edges with Ownership Verification
-    if (edges.length > 0) {
-      for (const edge of edges) {
-        // Verify edge endpoints belong to current user
-        const { data: endpointRoots } = await supabaseAdmin
-          .from("roots")
-          .select("id, user_id")
-          .in("id", [edge.fromRoot, edge.toRoot]);
-
-        const validEndpoints = (endpointRoots || []).filter((r) => r.user_id === user.id);
-        if (validEndpoints.length < 2 && edge.fromRoot !== edge.toRoot) {
-          console.warn(`Skipping edge ${edge.id}: endpoints not verified for user ${user.id}`);
-          continue;
-        }
-
-        const { error: edgeError } = await supabaseAdmin.from("edges").upsert(
-          {
-            id: edge.id,
-            user_id: user.id,
-            from_root: edge.fromRoot,
-            to_root: edge.toRoot,
-            type: edge.type,
-            why: edge.why,
-            limits: edge.limits || null,
-            created_by: edge.createdBy || "ai",
-            created_at: edge.createdAt || new Date().toISOString(),
-          },
-          { onConflict: "id" }
-        );
-
-        if (edgeError) {
-          console.error(`Failed to persist edge ${edge.id}:`, edgeError.message);
-          return NextResponse.json(
-            {
-              error: "Failed to persist graph edge",
-              code: "PERSISTENCE_FAILED",
-              persistedInCloud: false,
-            },
-            { status: 500 }
-          );
-        }
-      }
     }
 
     // Only return persistedInCloud: true when all writes succeeded

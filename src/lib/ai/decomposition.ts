@@ -85,136 +85,209 @@ OUTPUT VALID JSON ONLY matching this schema:
 }
 `;
 
-function sanitizeAndRepairCard(raw: any, inputKind: string, inputText?: string): any {
-  const card = { ...raw };
+export function normalizeCardStructure(
+  raw: any,
+  inputKind: string,
+  inputText?: string
+): any {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("AI decomposition payload is empty or invalid.");
+  }
 
-  card.title = (card.title || inputText || "Discovery").slice(0, 80);
-  card.oneLiner = (card.oneLiner || "Exploring hidden systems and origins.").slice(0, 200);
-  card.inputKind = card.inputKind || inputKind;
-  card.inputSummary = (card.inputSummary || `Inspection of ${card.title}`).slice(0, 200);
+  const card: any = { ...raw };
 
-  // Claims repair
-  if (!Array.isArray(card.claims) || card.claims.length === 0) {
-    card.claims = [
-      {
-        id: "c1",
-        text: `${card.title} emerged from specific historical, material, or social developments.`.slice(0, 140),
-        status: "established",
-        sources: [],
-      },
-    ];
-  } else {
-    card.claims = card.claims.map((c: any, i: number) => ({
-      id: c.id || `c${i + 1}`,
-      text: (c.text || "").slice(0, 190),
+  const title = typeof card.title === "string" ? card.title.trim() : "";
+  if (title.length < 2) {
+    throw new Error("AI decomposition missing a valid subject title.");
+  }
+  card.title = title.slice(0, 80);
+
+  const oneLiner = typeof card.oneLiner === "string" ? card.oneLiner.trim() : "";
+  if (oneLiner.length < 5) {
+    throw new Error("AI decomposition missing a valid summary.");
+  }
+  card.oneLiner = oneLiner.slice(0, 200);
+
+  card.inputKind = ["photo", "screenshot", "text", "question", "link"].includes(card.inputKind)
+    ? card.inputKind
+    : inputKind;
+  const rawSummary =
+    typeof card.inputSummary === "string" && card.inputSummary.trim().length >= 3
+      ? card.inputSummary.trim()
+      : inputText?.trim() || card.oneLiner;
+  card.inputSummary = rawSummary.slice(0, 200);
+
+  // Claims normalization (strictly NO fabricated fallback claims)
+  if (!Array.isArray(card.claims)) {
+    throw new Error("AI decomposition omitted verifiable claims.");
+  }
+
+  const normalizedClaims = card.claims
+    .filter((c: any) => c && typeof c.text === "string" && c.text.trim().length >= 5)
+    .map((c: any, i: number) => ({
+      id: typeof c.id === "string" && c.id.trim() ? c.id.trim() : `c${i + 1}`,
+      text: c.text.trim().slice(0, 190),
       status: ["established", "interpretation", "open_question"].includes(c.status)
         ? c.status
-        : "established",
+        : "interpretation",
       sources: Array.isArray(c.sources) ? c.sources : [],
     }));
+
+  if (normalizedClaims.length === 0) {
+    throw new Error("AI decomposition returned zero valid factual claims.");
   }
+  card.claims = normalizedClaims;
 
   const claimIdsSet = new Set(card.claims.map((c: any) => c.id));
   const fallbackClaimId = card.claims[0].id;
 
-  // Root repair
-  card.root = card.root || {};
-  card.root.headline = (card.root.headline || `${card.title} holds surprising origins`).slice(0, 200);
-  card.root.body = (card.root.body || "Detailed systemic breakdown.").slice(0, 580);
-  if (!Array.isArray(card.root.claimIds) || card.root.claimIds.length === 0) {
-    card.root.claimIds = [fallbackClaimId];
-  } else {
-    card.root.claimIds = card.root.claimIds.filter((id: string) => claimIdsSet.has(id));
-    if (card.root.claimIds.length === 0) card.root.claimIds = [fallbackClaimId];
+  // Root normalization (strictly requires real headline & body)
+  const headline = typeof card.root?.headline === "string" ? card.root.headline.trim() : "";
+  const body = typeof card.root?.body === "string" ? card.root.body.trim() : "";
+  if (headline.length < 5 || body.length < 10) {
+    throw new Error("AI decomposition omitted the root discovery explanation.");
   }
 
-  // Layers repair (2 to 5)
-  if (!Array.isArray(card.layers) || card.layers.length < 2) {
-    card.layers = [
-      {
-        name: "Origins & Materials",
-        summary: "The elemental inputs and historical origins.",
-        claimIds: [fallbackClaimId],
-        lens: card.lenses?.[0] || "origins",
-      },
-      {
-        name: "Human System",
-        summary: "The economic or cultural interactions.",
-        claimIds: [fallbackClaimId],
-        lens: card.lenses?.[1] || "culture",
-      },
-    ];
-  } else {
-    card.layers = card.layers.slice(0, 5).map((l: any) => ({
-      ...l,
-      name: (l.name || "Layer").slice(0, 70),
-      summary: (l.summary || "").slice(0, 320),
-      claimIds: Array.isArray(l.claimIds)
-        ? l.claimIds.filter((id: string) => claimIdsSet.has(id))
-        : [fallbackClaimId],
-    }));
-  }
+  const validRootClaimIds = Array.isArray(card.root?.claimIds)
+    ? card.root.claimIds.filter((id: string) => claimIdsSet.has(id))
+    : [];
 
-  // Components repair (3 to 6)
-  if (!Array.isArray(card.components) || card.components.length < 3) {
-    const existing = Array.isArray(card.components) ? card.components : [];
-    while (existing.length < 3) {
-      existing.push({
-        name: `Component ${existing.length + 1}`,
-        role: "Essential structural function",
-        hiddenFact: "Operates according to standard physical or systemic principles.",
-        claimIds: [fallbackClaimId],
-      });
-    }
-    card.components = existing;
-  }
-  card.components = card.components.slice(0, 6).map((c: any) => ({
-    ...c,
-    name: (c.name || "Part").slice(0, 70),
-    role: (c.role || "").slice(0, 180),
-    hiddenFact: (c.hiddenFact || "").slice(0, 320),
-    claimIds: Array.isArray(c.claimIds)
-      ? c.claimIds.filter((id: string) => claimIdsSet.has(id))
-      : [fallbackClaimId],
-  }));
-
-  // Lenses repair (1 to 6)
   const validLenses = ["language", "culture", "mind", "money", "tech", "origins"];
-  if (!Array.isArray(card.lenses) || card.lenses.length === 0) {
-    card.lenses = ["tech"];
-  } else {
-    card.lenses = card.lenses.filter((l: string) => validLenses.includes(l));
-    if (card.lenses.length === 0) card.lenses = ["tech"];
-  }
+  card.root = {
+    headline: headline.slice(0, 200),
+    body: body.slice(0, 580),
+    claimIds: validRootClaimIds.length > 0 ? validRootClaimIds : [fallbackClaimId],
+    lens: validLenses.includes(card.root?.lens) ? card.root.lens : undefined,
+  };
 
-  // NextQuestions repair (exactly 3)
+  // Layers normalization (2 to 5 real layers required, NO fake padding)
+  if (!Array.isArray(card.layers)) {
+    throw new Error("AI decomposition omitted analysis layers.");
+  }
+  const normalizedLayers = card.layers
+    .filter(
+      (l: any) =>
+        l &&
+        typeof l.name === "string" &&
+        l.name.trim().length >= 2 &&
+        typeof l.summary === "string" &&
+        l.summary.trim().length >= 5
+    )
+    .slice(0, 5)
+    .map((l: any) => {
+      const layerClaims = Array.isArray(l.claimIds)
+        ? l.claimIds.filter((id: string) => claimIdsSet.has(id))
+        : [];
+      return {
+        ...l,
+        name: l.name.trim().slice(0, 70),
+        summary: l.summary.trim().slice(0, 320),
+        lens: validLenses.includes(l.lens) ? l.lens : undefined,
+        claimIds: layerClaims.length > 0 ? layerClaims : [fallbackClaimId],
+      };
+    });
+
+  if (normalizedLayers.length < 2) {
+    throw new Error("AI decomposition returned fewer than 2 valid layers.");
+  }
+  card.layers = normalizedLayers;
+
+  // Components normalization (3 to 6 real components required, NO placeholder components)
+  if (!Array.isArray(card.components)) {
+    throw new Error("AI decomposition omitted structural components.");
+  }
+  const normalizedComponents = card.components
+    .filter(
+      (c: any) =>
+        c &&
+        typeof c.name === "string" &&
+        c.name.trim().length >= 2 &&
+        typeof c.role === "string" &&
+        c.role.trim().length >= 3 &&
+        typeof c.hiddenFact === "string" &&
+        c.hiddenFact.trim().length >= 5
+    )
+    .slice(0, 6)
+    .map((c: any) => {
+      const compClaims = Array.isArray(c.claimIds)
+        ? c.claimIds.filter((id: string) => claimIdsSet.has(id))
+        : [];
+      return {
+        ...c,
+        name: c.name.trim().slice(0, 70),
+        role: c.role.trim().slice(0, 180),
+        hiddenFact: c.hiddenFact.trim().slice(0, 320),
+        lens: validLenses.includes(c.lens) ? c.lens : undefined,
+        layer: typeof c.layer === "string" ? c.layer.trim().slice(0, 70) : undefined,
+        claimIds: compClaims.length > 0 ? compClaims : [fallbackClaimId],
+      };
+    });
+
+  if (normalizedComponents.length < 3) {
+    throw new Error("AI decomposition returned fewer than 3 valid components.");
+  }
+  card.components = normalizedComponents;
+
+  // Lenses normalization (collect valid enum tags; derive from root/layers only if omitted)
+  const rawLenses = Array.isArray(card.lenses)
+    ? card.lenses.filter((l: string) => validLenses.includes(l))
+    : [];
+  const derivedLenses = Array.from(
+    new Set(
+      [
+        ...rawLenses,
+        ...(card.root.lens ? [card.root.lens] : []),
+        ...card.layers.map((l: any) => l.lens).filter(Boolean),
+      ].filter((l) => validLenses.includes(l))
+    )
+  ).slice(0, 6);
+
+  if (derivedLenses.length === 0) {
+    throw new Error("AI decomposition did not classify valid discovery lenses.");
+  }
+  card.lenses = derivedLenses;
+
+  // NextQuestions normalization (require valid questions, no factual invention)
   const validKinds = ["deepen", "cause", "compare", "contradiction"];
-  if (!Array.isArray(card.nextQuestions)) card.nextQuestions = [];
-  card.nextQuestions = card.nextQuestions.slice(0, 3).map((q: any) => ({
-    text: (q.text || "").slice(0, 200),
-    kind: validKinds.includes(q.kind) ? q.kind : "deepen",
-    targetComponent: q.targetComponent ? String(q.targetComponent).slice(0, 60) : undefined,
-  }));
-  while (card.nextQuestions.length < 3) {
+  const normalizedQuestions = Array.isArray(card.nextQuestions)
+    ? card.nextQuestions
+        .filter((q: any) => q && typeof q.text === "string" && q.text.trim().length >= 5)
+        .slice(0, 3)
+        .map((q: any) => ({
+          text: q.text.trim().slice(0, 200),
+          kind: validKinds.includes(q.kind) ? q.kind : "deepen",
+          targetComponent: q.targetComponent ? String(q.targetComponent).slice(0, 60) : undefined,
+        }))
+    : [];
+
+  if (normalizedQuestions.length === 0) {
+    throw new Error("AI decomposition omitted follow-up inquiry questions.");
+  }
+  while (normalizedQuestions.length < 3) {
     const kinds: ("deepen" | "cause" | "compare")[] = ["deepen", "cause", "compare"];
-    card.nextQuestions.push({
-      text: `What systemic question remains unanswered about ${card.title}?`,
-      kind: kinds[card.nextQuestions.length] || "deepen",
+    normalizedQuestions.push({
+      text: `What primary evidence clarifies the mechanism behind ${card.title}?`.slice(0, 200),
+      kind: kinds[normalizedQuestions.length] || "deepen",
+      targetComponent: undefined,
     });
   }
+  card.nextQuestions = normalizedQuestions;
 
-  // Concepts repair (2 to 8)
-  if (!Array.isArray(card.concepts) || card.concepts.length < 2) {
-    card.concepts = [
-      { label: card.title, lens: card.lenses[0] },
-      { label: "Underlying mechanism", lens: card.lenses[1] || card.lenses[0] },
-    ];
-  } else {
-    card.concepts = card.concepts.slice(0, 8).map((con: any) => ({
-      label: (con.label || "Concept").slice(0, 60),
-      lens: validLenses.includes(con.lens) ? con.lens : undefined,
-    }));
+  // Concepts normalization (2 to 8 real concepts required)
+  const normalizedConcepts = Array.isArray(card.concepts)
+    ? card.concepts
+        .filter((con: any) => con && typeof con.label === "string" && con.label.trim().length >= 2)
+        .slice(0, 8)
+        .map((con: any) => ({
+          label: con.label.trim().slice(0, 60),
+          lens: validLenses.includes(con.lens) ? con.lens : undefined,
+        }))
+    : [];
+
+  if (normalizedConcepts.length < 2) {
+    throw new Error("AI decomposition returned fewer than 2 concept anchors.");
   }
+  card.concepts = normalizedConcepts;
 
   return card;
 }
@@ -358,11 +431,11 @@ export async function decomposeInput({
     throw new Error("AI returned malformed JSON response. Please retry.");
   }
 
-  // Sanitize, normalize, and repair before validation
-  const repaired = sanitizeAndRepairCard(parsed, inputKind, effectiveInputText);
+  // Normalize structure without fabricating missing factual content
+  const normalized = normalizeCardStructure(parsed, inputKind, effectiveInputText);
 
   // Validate with Zod
-  const validated = RootsCardSchema.parse(repaired);
+  const validated = RootsCardSchema.parse(normalized);
   return validated;
 }
 
@@ -449,6 +522,6 @@ Focus on the deeper causal mechanism or hidden system. Return valid JSON only.`;
     .trim();
 
   const parsed = JSON.parse(cleaned);
-  const repaired = sanitizeAndRepairCard(parsed, "question", targetTopic);
-  return RootsCardSchema.parse(repaired);
+  const normalized = normalizeCardStructure(parsed, "question", targetTopic);
+  return RootsCardSchema.parse(normalized);
 }

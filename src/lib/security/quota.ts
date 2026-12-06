@@ -78,7 +78,20 @@ export async function checkAndIncrementQuota(
     };
   }
 
-  const dailyLimit = entitlements.dailyScanLimit;
+  const kindLimit =
+    kind === "guest_scan"
+      ? 1
+      : kind === "deepen"
+      ? entitlements.plan === "pro"
+        ? 100
+        : 10
+      : kind === "evidence" || kind === "link"
+      ? entitlements.plan === "pro"
+        ? 150
+        : 15
+      : entitlements.dailyScanLimit;
+
+  const dailyLimit = kindLimit;
   const today = new Date().toISOString().split("T")[0];
 
   const now = new Date();

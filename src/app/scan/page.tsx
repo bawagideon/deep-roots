@@ -1,22 +1,36 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { X, Image as ImageIcon, Link as LinkIcon, Sparkles, AlertCircle } from "lucide-react";
+import { X, Image as ImageIcon, Sparkles, AlertCircle } from "lucide-react";
 import { getUserStats } from "@/lib/storage/store";
 import { DailyLimitSheet } from "@/components/paywall/DailyLimitSheet";
 import { PaywallModal } from "@/components/paywall/PaywallModal";
+import {
+  RealtimeCameraScanner,
+  RealtimeCameraScannerHandle,
+} from "@/components/scan/RealtimeCameraScanner";
 
 export default function ScanPage() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<RealtimeCameraScannerHandle>(null);
   const [tab, setTab] = useState<"photo" | "type" | "link">("photo");
+  const [isCameraStreaming, setIsCameraStreaming] = useState(false);
   const [textInput, setTextInput] = useState("");
   const [urlInput, setUrlInput] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showLimitSheet, setShowLimitSheet] = useState(false);
   const [showPaywallModal, setShowPaywallModal] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mode = new URLSearchParams(window.location.search).get("mode");
+    if (mode === "type" || mode === "link" || mode === "photo") {
+      setTab(mode);
+    }
+  }, []);
 
   const stats = getUserStats();
   const scansRemaining = Math.max(0, stats.scansLimit - stats.scansToday);
@@ -70,6 +84,30 @@ export default function ScanPage() {
     });
   };
 
+  const submitPhotoPayload = (base64: string, detectedHint?: string) => {
+    const scanId = `scan-${Date.now()}`;
+    sessionStorage.setItem(
+      `deeproots_pending_${scanId}`,
+      JSON.stringify({
+        inputKind: "photo",
+        imageBase64: base64,
+        mimeType: "image/jpeg",
+        ...(detectedHint ? { inputText: detectedHint } : {}),
+      })
+    );
+    router.push(`/scan/${scanId}`);
+  };
+
+  const handleCameraCapture = (dataUrl: string, detectedHint?: string) => {
+    if (scansRemaining <= 0) {
+      setShowLimitSheet(true);
+      return;
+    }
+    setIsProcessing(true);
+    setError(null);
+    submitPhotoPayload(dataUrl, detectedHint);
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -88,19 +126,7 @@ export default function ScanPage() {
       setIsProcessing(true);
       setError(null);
       const base64 = await processImageFile(file);
-
-      // Save payload in session storage for the analyzing screen
-      const scanId = `scan-${Date.now()}`;
-      sessionStorage.setItem(
-        `deeproots_pending_${scanId}`,
-        JSON.stringify({
-          inputKind: "photo",
-          imageBase64: base64,
-          mimeType: "image/jpeg",
-        })
-      );
-
-      router.push(`/scan/${scanId}`);
+      submitPhotoPayload(base64);
     } catch (err: any) {
       setError("Failed to process image. Please try again.");
       setIsProcessing(false);
@@ -227,39 +253,23 @@ export default function ScanPage() {
         {/* PHOTO VIEW */}
         {tab === "photo" && (
           <div className="flex flex-col items-center">
-            {/* Viewfinder frame */}
-            <div
-              onClick={() => fileInputRef.current?.click()}
-              className="relative w-full aspect-[4/5] rounded-[24px] bg-[#151D18] border-2 border-dashed border-[#2A372F] flex flex-col items-center justify-center cursor-pointer overflow-hidden group hover:border-[#FFC857]/60 transition-all"
-            >
-              {/* Corner yellow brackets */}
-              <div className="absolute top-4 left-4 w-6 h-6 border-t-2 border-l-2 border-[#FFC857]" />
-              <div className="absolute top-4 right-4 w-6 h-6 border-t-2 border-r-2 border-[#FFC857]" />
-              <div className="absolute bottom-4 left-4 w-6 h-6 border-b-2 border-l-2 border-[#FFC857]" />
-              <div className="absolute bottom-4 right-4 w-6 h-6 border-b-2 border-r-2 border-[#FFC857]" />
+            <RealtimeCameraScanner
+              ref={cameraRef}
+              onCaptureFrame={handleCameraCapture}
+              onFallbackUploadClick={() => fileInputRef.current?.click()}
+              onStreamStateChange={setIsCameraStreaming}
+              disabled={isProcessing}
+            />
 
-              <div className="flex flex-col items-center gap-3 p-6 text-center">
-                <div className="w-16 h-16 rounded-2xl bg-[#1D2822] border border-[#2A372F] flex items-center justify-center text-3xl group-hover:scale-110 transition-transform">
-                  📷
-                </div>
-                <div className="px-4 py-1.5 rounded-full bg-[#1D2822] border border-[#2A372F] text-[13px] font-medium text-[#EAF1EC]">
-                  Point at anything
-                </div>
-                <p className="text-[12px] text-[#9AAAA0] max-w-[200px]">
-                  Tap to capture or choose an image from library
-                </p>
-              </div>
-
-              {/* Hidden file input */}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-            </div>
+            {/* Hidden file input for photo library / native fallback */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleFileChange}
+              className="hidden"
+            />
 
             {/* Quick Hint Chips */}
             <div className="w-full flex flex-wrap gap-2 mt-5">
@@ -362,8 +372,17 @@ export default function ScanPage() {
           {/* Shutter Button */}
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="w-20 h-20 rounded-full border-4 border-white flex items-center justify-center p-1 active:scale-95 transition-transform"
+            aria-label={isCameraStreaming ? "Capture live object" : "Select image to scan"}
+            disabled={isProcessing}
+            onClick={() => {
+              const captured = cameraRef.current?.captureFrame();
+              if (captured) {
+                handleCameraCapture(captured.dataUrl, captured.detectedHint);
+              } else {
+                fileInputRef.current?.click();
+              }
+            }}
+            className="w-20 h-20 rounded-full border-4 border-white flex items-center justify-center p-1 active:scale-95 transition-transform disabled:opacity-50"
           >
             <div className="w-full h-full rounded-full bg-[#FFC857] shadow-[0_0_20px_rgba(255,200,87,0.4)]" />
           </button>

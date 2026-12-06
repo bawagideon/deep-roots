@@ -1,58 +1,66 @@
 import { test, expect } from "@playwright/test";
 
-test.describe("Full Journey: Two-Account Isolation, Navigation & UX", () => {
-  test("Account A and Account B data isolation & mobile-ready navigation", async ({ browser }) => {
+test.describe("Full Journey: Two-Account Isolation, Truthful Tree Edges & Field-Guide UX", () => {
+  test("Account A and Account B data isolation, truthful graph edges & interactive UX", async ({ browser }) => {
     // =========================================================================
     // 1. ACCOUNT A JOURNEY
     // =========================================================================
     const contextA = await browser.newContext();
     const pageA = await contextA.newPage();
 
-    // 1.1 Visit Welcome Page
+    // 1.1 Visit Welcome Page & Complete Onboarding
     await pageA.goto("/welcome");
     await expect(pageA).toHaveTitle(/Deep Roots/i);
-    const continueBtn = pageA.locator("button:has-text('Continue')");
-    await expect(continueBtn).toBeVisible();
-
-    // Click Skip for now to complete welcome onboarding and proceed to home
-    const skipBtn = pageA.locator("button:has-text('Skip for now')");
-    await skipBtn.click();
+    await expect(pageA.locator("button:has-text('Continue')")).toBeVisible();
+    await pageA.locator("button:has-text('Skip for now')").click();
     await pageA.waitForURL("/");
 
-    // 1.2 Verify Home Page loaded with top greeting and seeded content
-    await expect(pageA.locator("h1, h2").first()).toBeVisible();
-    const bodyA = await pageA.textContent("body");
-    expect(bodyA).toBeTruthy();
+    // 1.2 Verify Homepage Curiosity Bar & Dynamic Starter Daily Root before personal scans
+    await expect(pageA.locator("input[placeholder='What have you always wondered about?']")).toBeVisible();
+    const initialBodyA = await pageA.textContent("body");
+    expect(initialBodyA).toContain("Daily Starter Root");
+    expect(initialBodyA).toContain("Curated Example");
 
-    // 1.3 Visit Tree View
-    await pageA.goto("/tree");
-    await pageA.waitForTimeout(800);
-    const treeView = pageA.locator("svg, canvas, div[data-tree-container]").first();
-    await expect(treeView).toBeVisible();
-
-    // 1.4 Seed an Account A private discovery into localStorage
-    const accountADiscovery = {
-      id: "root-account-a-exclusive-101",
-      depth: 0,
+    // 1.3 Seed Account A with 2 connected discoveries + 1 unlinked discovery + 1 real edge
+    const makeRoot = (
+      id: string,
+      title: string,
+      depth: number,
+      lens: "tech" | "origins" | "money",
+      parentId?: string
+    ) => ({
+      id,
+      parentId,
+      depth,
       inputKind: "text",
-      title: "Roman Aqueduct Pozzolana Hydraulic Siphon",
-      lenses: ["tech", "origins"],
+      title,
+      lenses: [lens],
+      isSeeded: false,
+      syncState: "local",
       createdAt: new Date().toISOString(),
       card: {
-        title: "Roman Aqueduct Pozzolana Hydraulic Siphon",
-        oneLiner: "Inverted siphons allowing high-pressure valleys to be crossed without monumental arches.",
+        title,
+        oneLiner: `Field guide exploration of ${title}.`,
+        inputKind: "text",
+        inputSummary: title,
         root: {
-          headline: "Vitruvius documented lead pipe inverted siphons with venter structures.",
-          body: "High hydrostatic pressure was managed using thick cast lead siphon tubes.",
+          headline: `Surprising historical system behind ${title}.`,
+          body: `Detailed factual explanation of how ${title} operates across history and material science.`,
           claimIds: ["c1"],
-          lens: "tech",
+          lens,
         },
         layers: [
           {
-            name: "Hydrostatic Physics",
-            summary: "Communicating vessels principle across river valleys.",
+            name: "Hydrostatic & Material Physics",
+            summary: `Physical constraints shaping ${title}.`,
             claimIds: ["c1"],
-            lens: "tech",
+            lens,
+          },
+          {
+            name: "Civic Infrastructure",
+            summary: `How institutions funded and maintained ${title}.`,
+            claimIds: ["c1"],
+            lens,
           },
         ],
         components: [
@@ -61,56 +69,148 @@ test.describe("Full Journey: Two-Account Isolation, Navigation & UX", () => {
             role: "Low horizontal substructure supporting the siphon sag point",
             hiddenFact: "Built to decrease static pressure head on lead joints.",
             claimIds: ["c1"],
+            layer: "Hydrostatic & Material Physics",
+            lens,
           },
           {
             name: "Header Tank",
             role: "Intake reservoir transitioning open channel to pressurized pipe",
             hiddenFact: "Equipped with sediment settling chambers.",
             claimIds: ["c1"],
+            layer: "Civic Infrastructure",
+            lens,
           },
           {
             name: "Receiving Tank",
             role: "Outlet calming basin",
             hiddenFact: "Dissipated kinetic energy before resuming open flume flow.",
             claimIds: ["c1"],
+            lens,
           },
         ],
         claims: [
           {
             id: "c1",
-            text: "Roman siphon pipes at Lyon withstood over 18 atmospheres of water pressure.",
+            text: `Verified architectural evidence recorded for ${title}.`,
             status: "established",
             evidenceStatus: "supported",
-            sources: [],
+            sources: [
+              {
+                title: "Engineering Archive Record",
+                url: "https://en.wikipedia.org/wiki/Aqueduct_(water_supply)",
+                retrievedAt: new Date().toISOString(),
+                excerpt: "Inverted siphons carried water across deep river valleys.",
+              },
+            ],
           },
         ],
-        lenses: ["tech", "origins"],
-        rabbitHoles: [],
-        nextQuestions: [],
-        concepts: [{ label: "Inverted Siphons", lens: "tech" }],
+        lenses: [lens],
+        nextQuestions: [
+          { kind: "deepen", text: `How did craftsmen seal joints inside ${title}?` },
+          { kind: "cause", text: `Why was ${title} chosen over masonry arches?` },
+          { kind: "compare", text: `How does ${title} compare with modern ductile iron mains?` },
+        ],
+        concepts: [{ label: "Inverted Siphons", lens }],
       },
+    });
+
+    const disc1 = makeRoot(
+      "root-account-a-exclusive-101",
+      "Roman Aqueduct Pozzolana Hydraulic Siphon",
+      0,
+      "tech"
+    );
+    const disc2 = makeRoot(
+      "root-account-a-child-102",
+      "Lead Fistulae Cast-Seam Pipework",
+      1,
+      "origins",
+      "root-account-a-exclusive-101"
+    );
+    const disc3 = makeRoot(
+      "root-account-a-unlinked-103",
+      "Unlinked Obsidian Mirror Carving",
+      0,
+      "money"
+    );
+    const edge12 = {
+      id: "edge-a-101-102",
+      fromRoot: "root-account-a-exclusive-101",
+      toRoot: "root-account-a-child-102",
+      type: "parent",
+      why: "Exploring how siphon joints sealed high-pressure flows.",
+      createdAt: new Date().toISOString(),
     };
 
-    await pageA.evaluate((disc) => {
-      const existing = JSON.parse(localStorage.getItem("deeproots_guest_roots") || "[]");
-      localStorage.setItem("deeproots_guest_roots", JSON.stringify([disc, ...existing]));
-      window.dispatchEvent(new Event("deeproots_storage_updated"));
-    }, accountADiscovery);
+    await pageA.evaluate(
+      ({ rootsToAdd, edgeToAdd }) => {
+        const existingRoots = JSON.parse(localStorage.getItem("deeproots_guest_roots") || "[]");
+        localStorage.setItem("deeproots_guest_roots", JSON.stringify([...rootsToAdd, ...existingRoots]));
+        const existingEdges = JSON.parse(localStorage.getItem("deeproots_guest_edges") || "[]");
+        localStorage.setItem("deeproots_guest_edges", JSON.stringify([...existingEdges, edgeToAdd]));
+        window.dispatchEvent(new Event("deeproots_storage_updated"));
+      },
+      { rootsToAdd: [disc1, disc2, disc3], edgeToAdd: edge12 }
+    );
 
-    // Refresh pageA to verify discovery survived refresh
+    // 1.4 Verify Homepage now shows personalized Daily Root and Continue exploring
+    await pageA.goto("/");
+    await pageA.waitForTimeout(400);
+    const homeWithPersonal = await pageA.textContent("body");
+    expect(homeWithPersonal).toContain("Your Root of the day");
+    expect(homeWithPersonal).toContain("Continue exploring");
+
+    // 1.5 Verify Root Card interactive UX: sync badge, systemic layers, accordion unfold, evidence inspect
     await pageA.goto("/root/root-account-a-exclusive-101");
-    await pageA.waitForTimeout(600);
-    const titleA = await pageA.textContent("body");
-    expect(titleA).toContain("Roman Aqueduct Pozzolana Hydraulic Siphon");
+    await pageA.waitForTimeout(500);
+    const rootBodyA = await pageA.textContent("body");
+    expect(rootBodyA).toContain("Roman Aqueduct Pozzolana Hydraulic Siphon");
+    expect(rootBodyA).toContain("Saved locally");
+    expect(rootBodyA).toContain("Hidden layers & systems");
+    expect(rootBodyA).toContain("Hydrostatic & Material Physics");
 
-    // 1.5 Visit Profile page and verify sync UI
+    // Unfold second component ("Header Tank") without navigating/failing
+    await pageA.locator("button:has-text('Header Tank')").click();
+    await expect(pageA.locator("button:has-text('Dig deeper into Header Tank')")).toBeVisible();
+
+    // Expand inline evidence ledger
+    await pageA.locator("button:has-text('Sources (1)')").first().click();
+    await expect(pageA.locator("text=Engineering Archive Record")).toBeVisible();
+
+    // 1.6 Verify Truthful Tree Graph renders ONLY real persisted edge and separates Unlinked Discovery
+    await pageA.goto("/tree");
+    await pageA.waitForTimeout(600);
+    await pageA.locator("button:has-text('All (incl. examples)')").click();
+    await pageA.waitForTimeout(300);
+
+    // Expect exactly 1 personal edge rendered (never 2 fake radial spokes to disc3!)
+    const renderedEdgeCount = await pageA.locator("svg g[data-edge-id]").count();
+    expect(renderedEdgeCount).toBe(1);
+
+    // Click connected node disc1 and verify Real connections panel shows disc2
+    await pageA.locator("svg g[data-node-id='root-account-a-exclusive-101']").click();
+    const focusPanel1 = await pageA.textContent("body");
+    expect(focusPanel1).toContain("Real connections (1)");
+    expect(focusPanel1).toContain("Lead Fistulae Cast-Seam Pipework");
+
+    // Click unlinked node disc3 and verify honest "Unlinked discovery" state
+    await pageA.locator("svg g[data-node-id='root-account-a-unlinked-103']").click();
+    const focusPanel3 = await pageA.textContent("body");
+    expect(focusPanel3).toContain("Unlinked discovery");
+
+    // 1.7 Visit Progress (/me) and Profile (/profile) and confirm personal-only stats
+    await pageA.goto("/me");
+    await pageA.waitForTimeout(400);
+    const meText = await pageA.textContent("body");
+    expect(meText).toContain("Continue exploring");
+    expect(meText).toContain("Your roots");
+
     await pageA.goto("/profile");
     await pageA.waitForTimeout(500);
     const profileTextA = await pageA.textContent("body");
     expect(profileTextA).toContain("Profile");
     expect(profileTextA).toContain("Roots");
 
-    // Cleanly close Account A context
     await contextA.close();
 
     // =========================================================================
@@ -119,88 +219,36 @@ test.describe("Full Journey: Two-Account Isolation, Navigation & UX", () => {
     const contextB = await browser.newContext();
     const pageB = await contextB.newPage();
 
-    // Set welcomed=true for Account B
     await pageB.addInitScript(() => {
       localStorage.setItem("deeproots_welcomed", "true");
     });
 
-    // 2.1 Visit Home Page on Account B
+    // 2.1 Visit Home Page on Account B — must NOT leak Account A data
     await pageB.goto("/");
-    await pageB.waitForTimeout(600);
-    const bodyB = await pageB.textContent("body");
-
-    // VERIFY: Account B cannot see Account A's exclusive discovery!
-    expect(bodyB).not.toContain("Roman Aqueduct Pozzolana Hydraulic Siphon");
-
-    // 2.2 Account B visits /root/root-account-a-exclusive-101
-    await pageB.goto("/root/root-account-a-exclusive-101");
     await pageB.waitForTimeout(500);
+    const bodyB = await pageB.textContent("body");
+    expect(bodyB).not.toContain("Roman Aqueduct Pozzolana Hydraulic Siphon");
+    expect(bodyB).toContain("Daily Starter Root");
+
+    // 2.2 Account B /me must report 0 personal roots and 0 personal links (no inflation from starter examples)
+    await pageB.goto("/me");
+    await pageB.waitForTimeout(400);
+    const meTextB = await pageB.textContent("body");
+    expect(meTextB).toContain("Plant your first discovery");
+
+    // 2.3 Account B cannot read Account A's discovery at /root/root-account-a-exclusive-101
+    await pageB.goto("/root/root-account-a-exclusive-101");
+    await pageB.waitForTimeout(400);
     const rootPageTextB = await pageB.textContent("body");
+    expect(rootPageTextB).not.toContain("Roman Aqueduct Pozzolana Hydraulic Siphon");
 
-    // Under client data isolation, Account B does NOT have Account A's root in local storage
-    const hasLeak = rootPageTextB?.includes("Roman Aqueduct Pozzolana Hydraulic Siphon");
-    expect(hasLeak).toBe(false);
-
-    // 2.3 Account B creates their own separate discovery
-    const accountBDiscovery = {
-      id: "root-account-b-exclusive-202",
-      depth: 0,
-      inputKind: "text",
-      title: "Magnetic Levitation Inductrack",
-      lenses: ["tech", "money"],
-      createdAt: new Date().toISOString(),
-      card: {
-        title: "Magnetic Levitation Inductrack",
-        oneLiner: "Passive permanent magnet Halbach arrays achieving levitation over unpowered coils.",
-        root: {
-          headline: "Richard Post invented Inductrack using permanent neodymium magnets.",
-          body: "Unlike cryogenic superconducting maglev, Inductrack achieves passive levitation above a critical lift-off speed.",
-          claimIds: ["c1"],
-          lens: "tech",
-        },
-        layers: [
-          {
-            name: "Halbach Array Geometry",
-            summary: "Rotating magnetic orientation concentrating field on one side.",
-            claimIds: ["c1"],
-            lens: "tech",
-          },
-        ],
-        components: [
-          {
-            name: "Halbach Magnet Bar",
-            role: "Concentrates magnetic flux downward",
-            hiddenFact: "Cancels magnetic field on upper side while doubling it on the track side.",
-            claimIds: ["c1"],
-          },
-          {
-            name: "Passive Litz Wire Track",
-            role: "Induces repulsive eddy currents",
-            hiddenFact: "Requires no track power; electricity is induced by vehicle speed.",
-            claimIds: ["c1"],
-          },
-          {
-            name: "Auxiliary Wheels",
-            role: "Low-speed runway support below lift-off velocity",
-            hiddenFact: "Retract once speed exceeds roughly 20 miles per hour.",
-            claimIds: ["c1"],
-          },
-        ],
-        claims: [
-          {
-            id: "c1",
-            text: "Inductrack was patented at Lawrence Livermore National Laboratory in 1998.",
-            status: "established",
-            evidenceStatus: "supported",
-            sources: [],
-          },
-        ],
-        lenses: ["tech", "money"],
-        rabbitHoles: [],
-        nextQuestions: [],
-        concepts: [{ label: "Halbach Arrays", lens: "tech" }],
-      },
-    };
+    // 2.4 Account B creates their own separate discovery
+    const accountBDiscovery = makeRoot(
+      "root-account-b-exclusive-202",
+      "Magnetic Levitation Inductrack",
+      0,
+      "money"
+    );
 
     await pageB.evaluate((disc) => {
       const existing = JSON.parse(localStorage.getItem("deeproots_guest_roots") || "[]");
@@ -208,19 +256,10 @@ test.describe("Full Journey: Two-Account Isolation, Navigation & UX", () => {
       window.dispatchEvent(new Event("deeproots_storage_updated"));
     }, accountBDiscovery);
 
-    // Verify Account B's root opens on pageB
     await pageB.goto("/root/root-account-b-exclusive-202");
-    await pageB.waitForTimeout(600);
-    const titleB = await pageB.textContent("body");
-    expect(titleB).toContain("Magnetic Levitation Inductrack");
+    await pageB.waitForTimeout(500);
+    expect(await pageB.textContent("body")).toContain("Magnetic Levitation Inductrack");
 
-    // 2.4 Account B visits /tree
-    await pageB.goto("/tree");
-    await pageB.waitForTimeout(800);
-    const treeViewB = pageB.locator("svg, canvas, div[data-tree-container]").first();
-    await expect(treeViewB).toBeVisible();
-
-    // Close Account B context
     await contextB.close();
   });
 
@@ -228,7 +267,6 @@ test.describe("Full Journey: Two-Account Isolation, Navigation & UX", () => {
   // 3. MOBILE VIEWPORT & GRAPH NAVIGATION
   // =========================================================================
   test("Mobile navigation, bottom tab bar and responsive layout", async ({ browser }) => {
-    // iPhone 14 Pro viewport dimensions
     const mobileContext = await browser.newContext({
       viewport: { width: 393, height: 852 },
       isMobile: true,
@@ -237,16 +275,13 @@ test.describe("Full Journey: Two-Account Isolation, Navigation & UX", () => {
 
     const page = await mobileContext.newPage();
 
-    // Set welcomed=true so home tab and layout load directly
     await page.addInitScript(() => {
       localStorage.setItem("deeproots_welcomed", "true");
     });
 
-    // 3.1 Verify Bottom Tab Bar on mobile
     await page.goto("/");
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(500);
 
-    // Tab bar should be visible at bottom
     const homeTab = page.locator("a[href='/']").first();
     const treeTab = page.locator("a[href='/tree']").first();
     const scanTab = page.locator("a[href='/scan']").first();
@@ -255,37 +290,35 @@ test.describe("Full Journey: Two-Account Isolation, Navigation & UX", () => {
     await expect(treeTab).toBeVisible();
     await expect(scanTab).toBeVisible();
 
-    // 3.2 Mobile Navigation to Scan Page
-    await scanTab.click();
+    // Quick-launch Photo camera scanner first and verify fallback/controls work in headless browser
+    await page.goto("/scan");
+    await page.waitForTimeout(500);
+    await expect(page.locator("button:has-text('Choose photo')")).toBeVisible();
+
+    // Exit Scan viewfinder back to Home and launch Type mode
+    const photoExitBtn = page.locator("button:has(svg.lucide-x)").first();
+    await photoExitBtn.click();
+    await page.waitForTimeout(400);
+
+    // Quick-launch Type mode directly from Home
+    await page.locator("a[href='/scan?mode=type']").click();
     await page.waitForTimeout(500);
     expect(page.url()).toContain("/scan");
 
-    // Check mode buttons
-    const photoMode = page.locator("button:has-text('Photo')");
-    const typeMode = page.locator("button:has-text('Type')");
-    const linkMode = page.locator("button:has-text('Link')");
-
-    await expect(photoMode).toBeVisible();
-    await expect(typeMode).toBeVisible();
-    await expect(linkMode).toBeVisible();
-
-    // Click Type tab
-    await typeMode.click();
-    const textarea = page.locator("textarea[placeholder*='snack'], textarea[placeholder*='Sourdough']").or(page.locator("textarea"));
+    const textarea = page.locator("textarea");
     await expect(textarea.first()).toBeVisible();
 
-    // 3.3 Exit Scan viewfinder back to main app and navigate via Bottom Tab Bar
+    // Exit Scan viewfinder back to main app and navigate via Bottom Tab Bar
     const exitBtn = page.locator("button:has(svg.lucide-x)").first();
     await exitBtn.click();
     await page.waitForTimeout(500);
 
-    // Bottom tab bar is now active again
     await expect(treeTab).toBeVisible();
     await treeTab.click();
     await page.waitForTimeout(600);
     expect(page.url()).toContain("/tree");
 
-    const treeContainer = page.locator("svg, canvas, div[data-tree-container]").first();
+    const treeContainer = page.locator("div[data-tree-container]").first();
     await expect(treeContainer).toBeVisible();
 
     await mobileContext.close();

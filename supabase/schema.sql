@@ -44,6 +44,33 @@ begin
         alter table if exists public.roots add constraint roots_user_id_fkey foreign key (user_id) references public.profiles(id) on delete cascade;
         alter table if exists public.edges add constraint edges_user_id_fkey foreign key (user_id) references public.profiles(id) on delete cascade;
     end if;
+
+    -- Reconcile claims.user_id, claim_sources.user_id, and claim_sources.id (text) for existing databases
+    if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'claims') then
+        if not exists (
+            select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'claims' and column_name = 'user_id'
+        ) then
+            alter table public.claims add column user_id text references public.profiles(id) on delete cascade;
+        end if;
+    end if;
+
+    if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'claim_sources') then
+        if not exists (
+            select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'claim_sources' and column_name = 'user_id'
+        ) then
+            alter table public.claim_sources add column user_id text references public.profiles(id) on delete cascade;
+        end if;
+
+        if exists (
+            select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'claim_sources' and column_name = 'id' and data_type = 'uuid'
+        ) then
+            alter table public.claim_sources alter column id type text using id::text;
+            alter table public.claim_sources alter column id set default gen_random_uuid()::text;
+        end if;
+    end if;
 end $$;
 
 -- -----------------------------------------------------------------------------
@@ -178,6 +205,7 @@ create index if not exists idx_roots_created_at on public.roots(created_at desc)
 create table if not exists public.claims (
     id text primary key,
     root_id text not null references public.roots(id) on delete cascade,
+    user_id text references public.profiles(id) on delete cascade,
     local_id text not null, -- e.g. 'c1'
     text text not null,
     claim_type text not null default 'fact' check (claim_type in ('fact', 'interpretation', 'open_question')),
@@ -186,10 +214,12 @@ create table if not exists public.claims (
 );
 
 create index if not exists idx_claims_root_id on public.claims(root_id);
+create index if not exists idx_claims_user_id on public.claims(user_id);
 
 create table if not exists public.claim_sources (
-    id uuid primary key default gen_random_uuid(),
+    id text primary key default gen_random_uuid()::text,
     claim_id text not null references public.claims(id) on delete cascade,
+    user_id text references public.profiles(id) on delete cascade,
     title text not null,
     url text not null,
     retrieved_at timestamptz default now(),
@@ -197,6 +227,7 @@ create table if not exists public.claim_sources (
 );
 
 create index if not exists idx_claim_sources_claim_id on public.claim_sources(claim_id);
+create index if not exists idx_claim_sources_user_id on public.claim_sources(user_id);
 
 -- -----------------------------------------------------------------------------
 -- 6. KNOWLEDGE GRAPH EDGES
@@ -476,10 +507,166 @@ create policy "Users can delete claim sources of own roots" on public.claim_sour
         )
     );
 
--- Shares
+-- Shares (block full table scans via anon RLS; lookup strictly by token RPC)
 drop policy if exists "Public shares readable by token" on public.shares;
-create policy "Public shares readable by token" on public.shares
-    for select using (true);
+
+create or replace function public.get_share_by_token(p_token text)
+returns table (
+    token text,
+    snapshot jsonb,
+    created_at timestamptz
+)
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+    select s.token, s.snapshot, s.created_at
+    from public.shares s
+    where s.token = p_token
+      and length(trim(p_token)) >= 6
+    limit 1;
+$$;
+
+revoke all on function public.get_share_by_token(text) from public;
+grant execute on function public.get_share_by_token(text) to anon, authenticated, service_role;
+
+-- Transactional Atomic Persistence RPC for roots + claims + sources + edges
+create or replace function public.save_root_graph_atomic(
+    p_user_id text,
+    p_root jsonb,
+    p_claims jsonb default '[]'::jsonb,
+    p_sources jsonb default '[]'::jsonb,
+    p_edges jsonb default '[]'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+    v_root_id text := p_root->>'id';
+    v_parent_id text := nullif(p_root->>'parent_id', '');
+    v_existing_owner text;
+    v_parent_owner text;
+    v_claim jsonb;
+    v_src jsonb;
+    v_edge jsonb;
+begin
+    if p_user_id is null or length(trim(p_user_id)) = 0 or v_root_id is null then
+        raise exception 'BAD_REQUEST: Missing user_id or root.id';
+    end if;
+
+    -- Block overwriting another user's root or system-owned/null-owner starter root
+    select user_id into v_existing_owner from public.roots where id = v_root_id for update;
+    if found and (v_existing_owner is null or v_existing_owner <> p_user_id) then
+        raise exception 'FORBIDDEN: Root ownership collision';
+    end if;
+
+    -- Verify parent root ownership if parent_id provided
+    if v_parent_id is not null then
+        select user_id into v_parent_owner from public.roots where id = v_parent_id;
+        if not found then
+            raise exception 'INVALID_PARENT: Parent root does not exist';
+        end if;
+        if v_parent_owner is not null and v_parent_owner <> p_user_id then
+            raise exception 'FORBIDDEN_PARENT: Parent root belongs to another account';
+        end if;
+    end if;
+
+    insert into public.profiles (id, updated_at)
+    values (p_user_id, now())
+    on conflict (id) do update set updated_at = now();
+
+    insert into public.roots (
+        id, user_id, parent_id, depth, input_kind, title, input_text,
+        image_url, card, visual, prompt_version, model, status, created_at
+    )
+    values (
+        v_root_id,
+        p_user_id,
+        v_parent_id,
+        coalesce((p_root->>'depth')::integer, 0),
+        coalesce(p_root->>'input_kind', 'text'),
+        p_root->>'title',
+        nullif(p_root->>'input_text', ''),
+        nullif(p_root->>'image_url', ''),
+        coalesce(p_root->'card', '{}'::jsonb),
+        p_root->'visual',
+        coalesce(p_root->>'prompt_version', 'v3.0'),
+        nullif(p_root->>'model', ''),
+        coalesce(p_root->>'status', 'ready'),
+        coalesce((p_root->>'created_at')::timestamptz, now())
+    )
+    on conflict (id) do update set
+        title = excluded.title,
+        card = excluded.card,
+        visual = excluded.visual,
+        depth = excluded.depth,
+        status = excluded.status;
+
+    for v_claim in select * from jsonb_array_elements(coalesce(p_claims, '[]'::jsonb))
+    loop
+        insert into public.claims (id, root_id, user_id, local_id, text, claim_type, evidence_status, created_at)
+        values (
+            v_claim->>'id',
+            v_root_id,
+            p_user_id,
+            v_claim->>'local_id',
+            v_claim->>'text',
+            coalesce(v_claim->>'claim_type', 'fact'),
+            coalesce(v_claim->>'evidence_status', 'unverified'),
+            coalesce((v_claim->>'created_at')::timestamptz, now())
+        )
+        on conflict (id) do update set
+            text = excluded.text,
+            claim_type = excluded.claim_type,
+            evidence_status = excluded.evidence_status;
+    end loop;
+
+    for v_src in select * from jsonb_array_elements(coalesce(p_sources, '[]'::jsonb))
+    loop
+        insert into public.claim_sources (id, claim_id, user_id, title, url, retrieved_at, excerpt)
+        values (
+            v_src->>'id',
+            v_src->>'claim_id',
+            p_user_id,
+            v_src->>'title',
+            v_src->>'url',
+            coalesce((v_src->>'retrieved_at')::timestamptz, now()),
+            nullif(v_src->>'excerpt', '')
+        )
+        on conflict (id) do update set
+            title = excluded.title,
+            url = excluded.url,
+            excerpt = excluded.excerpt;
+    end loop;
+
+    for v_edge in select * from jsonb_array_elements(coalesce(p_edges, '[]'::jsonb))
+    loop
+        insert into public.edges (id, user_id, from_root, to_root, type, why, limits, created_by, created_at)
+        values (
+            v_edge->>'id',
+            p_user_id,
+            v_edge->>'from_root',
+            v_edge->>'to_root',
+            v_edge->>'type',
+            v_edge->>'why',
+            nullif(v_edge->>'limits', ''),
+            coalesce(v_edge->>'created_by', 'ai'),
+            coalesce((v_edge->>'created_at')::timestamptz, now())
+        )
+        on conflict (id) do update set
+            type = excluded.type,
+            why = excluded.why,
+            limits = excluded.limits;
+    end loop;
+
+    return jsonb_build_object('ok', true, 'root_id', v_root_id);
+end;
+$$;
+
+revoke execute on function public.save_root_graph_atomic(text, jsonb, jsonb, jsonb, jsonb) from public, anon, authenticated;
+grant execute on function public.save_root_graph_atomic(text, jsonb, jsonb, jsonb, jsonb) to service_role;
 
 -- Visual assets
 drop policy if exists "Visual assets cache readable" on public.visual_assets;

@@ -1,26 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { decomposeInput } from "@/lib/ai/decomposition";
-import { getClientIdentifier } from "@/lib/security/quota";
+import { getClientIdentifier, checkAndIncrementQuota, refundQuota } from "@/lib/security/quota";
 import { buildConstellationSpec } from "@/lib/visual/generator";
 
 export const dynamic = "force-dynamic";
 
 /**
- * In-memory sliding rate-limit tracker for guest scans per IP
- * Allows 1 free guest scan per IP per 12 hours
- */
-const guestScanAttempts = new Map<string, number>();
-
-/**
  * POST /api/guest-scan
  * Per Deep Roots spec section 1.4:
- * 1. /try is public. One guest scan, processed by /api/guest-scan.
+ * 1. /try is public. One guest scan per day per hashed IP, enforced via database-backed atomic quota.
  * 2. The card is returned to the browser and kept in local storage. Nothing is saved server-side for guests.
  * 3. "Save your Tree" opens Clerk sign-up. After sign-in, the app claims it via /api/claim-guest-root.
  */
 export async function POST(req: NextRequest) {
   const startTime = Date.now();
   const requestId = `guest-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let reservedClientId: string | null = null;
 
   try {
     // 1. Max payload limit: 4MB
@@ -106,28 +101,61 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Guest Rate Limiting: 1 free guest scan per IP window
-    const { clientId } = await getClientIdentifier(req);
-    const lastAttempt = guestScanAttempts.get(clientId);
-    const now = Date.now();
-    const COOLDOWN_MS = 60 * 60 * 1000; // 1 hour cooldown for guests
-
-    if (lastAttempt && now - lastAttempt < COOLDOWN_MS) {
+    if (inputText && inputText.length > 50000) {
       return NextResponse.json(
         {
           error: {
-            code: "GUEST_LIMIT_REACHED",
-            message: "You've used your free guest scan! Sign up free to save this to your Tree and unlock more scans.",
+            code: "BAD_REQUEST",
+            message: "Input text exceeds maximum allowable length (50,000 characters).",
             retryable: false,
             requestId,
           },
-          needsSignUp: true,
         },
-        { status: 429 }
+        { status: 413 }
       );
     }
 
-    guestScanAttempts.set(clientId, now);
+    // 3. Atomic Database-Backed Guest Quota (fails closed when quota service unavailable)
+    const { clientId, userId } = await getClientIdentifier(req);
+    const quota = await checkAndIncrementQuota(clientId, userId, "guest_scan");
+
+    if (quota.isKillSwitch) {
+      return NextResponse.json(
+        {
+          error: {
+            code: "PROVIDER_UNAVAILABLE",
+            message: "Guest scan service is temporarily paused for maintenance.",
+            retryable: false,
+            requestId,
+          },
+        },
+        { status: 503 }
+      );
+    }
+
+    if (!quota.allowed) {
+      const isUnavailable =
+        quota.error === "QUOTA_SERVICE_UNAVAILABLE" ||
+        quota.error === "DATABASE_CONNECTION_ERROR";
+
+      return NextResponse.json(
+        {
+          error: {
+            code: isUnavailable ? "QUOTA_SERVICE_UNAVAILABLE" : "GUEST_LIMIT_REACHED",
+            message: isUnavailable
+              ? "Guest scan quota service is temporarily unavailable. Please try again shortly."
+              : "You've used your free guest scan! Sign up free to save this to your Tree and unlock more scans.",
+            retryable: isUnavailable,
+            requestId,
+          },
+          needsSignUp: !isUnavailable,
+          quota,
+        },
+        { status: isUnavailable ? 503 : 429 }
+      );
+    }
+
+    reservedClientId = clientId;
 
     // 4. Run Lane 1 AI Decomposition
     const card = await decomposeInput({
@@ -149,9 +177,15 @@ export async function POST(req: NextRequest) {
       visual,
       inputKind,
       inputText: inputText || card.title,
+      quota,
     });
   } catch (err: any) {
     console.error("Guest scan failed:", err);
+    if (reservedClientId) {
+      try {
+        await refundQuota(reservedClientId, "guest_scan");
+      } catch {}
+    }
     return NextResponse.json(
       {
         error: {

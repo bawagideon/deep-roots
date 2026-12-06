@@ -53,6 +53,7 @@ export default function AnalyzingPage() {
 
         const data = await res.json();
         const card: RootsCard = data.card;
+        const finalRootId: string = data.rootId || scanId;
 
         if (isCancelled) return;
 
@@ -60,9 +61,15 @@ export default function AnalyzingPage() {
         setStatusMessage("Uncovering the Root discovery...");
         setPartialCard(card);
 
-        // Save card to storage
+        const initialSyncState = data.persistedInCloud
+          ? "synced"
+          : data.persistenceError
+          ? "failed"
+          : "local";
+
+        // Save card to storage using authoritative server rootId without duplicate POST
         const stored: StoredRoot = {
-          id: scanId,
+          id: finalRootId,
           depth: 0,
           inputKind: card.inputKind,
           inputText: payload.inputText,
@@ -71,30 +78,41 @@ export default function AnalyzingPage() {
           card: card,
           lenses: card.lenses,
           createdAt: new Date().toISOString(),
+          isSeeded: false,
+          syncState: initialSyncState,
+          ...(data.persistedInCloud ? { lastSyncedAt: new Date().toISOString() } : {}),
         };
 
-        saveRoot(stored);
+        saveRoot(stored, undefined, { skipCloud: true });
 
-        // Phase D: Evaluate & PERSIST Cross-Scan Knowledge Graph Links
+        // Phase D: Evaluate & PERSIST Cross-Scan Knowledge Graph Links (personal roots only)
         setStatusMessage("Connecting to knowledge tree...");
         setProgress(90);
 
-        const allRoots = getStoredRoots();
-        try {
-          const linkRes = await fetch("/api/link", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ newRoot: stored, existingRoots: allRoots }),
-          });
+        const personalRoots = getStoredRoots().filter((r) => !r.isSeeded && r.id !== finalRootId);
+        if (personalRoots.length > 0) {
+          try {
+            const linkRes = await fetch("/api/link", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ newRoot: stored, existingRoots: personalRoots }),
+            });
 
-          if (linkRes.ok) {
-            const linkData = await linkRes.json();
-            const edges: GraphEdge[] = linkData.edges || [];
-            // Explicitly consume and save all returned edges
-            edges.forEach((edge) => saveEdge(edge));
+            if (linkRes.ok) {
+              const linkData = await linkRes.json();
+              const edges: GraphEdge[] = linkData.edges || [];
+              edges.forEach((edge) => saveEdge(edge));
+              if (data.persistedInCloud && edges.length > 0) {
+                await fetch("/api/roots", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ edges }),
+                }).catch(() => {});
+              }
+            }
+          } catch (linkErr) {
+            console.warn("Link stage skipped:", linkErr);
           }
-        } catch (linkErr) {
-          console.warn("Link stage skipped:", linkErr);
         }
 
         setProgress(100);
@@ -102,7 +120,7 @@ export default function AnalyzingPage() {
 
         setTimeout(() => {
           if (!isCancelled) {
-            router.push(`/root/${scanId}`);
+            router.push(`/root/${finalRootId}`);
           }
         }, 600);
       } catch (err: any) {

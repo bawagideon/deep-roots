@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -8,7 +8,6 @@ import {
   Check,
   User,
   ShieldCheck,
-  ExternalLink,
   LogOut,
   Loader2,
   AlertTriangle,
@@ -19,8 +18,8 @@ import { SignedIn, SignedOut, SignInButton, SignUpButton, UserButton, useUser, u
 import { UserStats, Lens } from "@/types/roots";
 import {
   getUserStats,
-  getStoredRoots,
-  getStoredEdges,
+  getPersonalRoots,
+  getPersonalEdges,
   syncRootsFromCloud,
   clearUserDataOnSignOut,
   setActiveUser,
@@ -31,17 +30,29 @@ type SyncState = "idle" | "syncing" | "synced" | "failed" | "offline";
 
 export default function ProfilePage() {
   const router = useRouter();
-  const { user, isLoaded: isUserLoaded } = useUser();
+  const { user } = useUser();
   const { signOut } = useClerk();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [stats, setStats] = useState<UserStats | null>(null);
   const [userRootsCount, setUserRootsCount] = useState(0);
+  const [syncedRootsCount, setSyncedRootsCount] = useState(0);
+  const [unsyncedRootsCount, setUnsyncedRootsCount] = useState(0);
   const [edgesCount, setEdgesCount] = useState(0);
   const [serverPlan, setServerPlan] = useState<"free" | "pro">("free");
   const [syncStatus, setSyncStatus] = useState<SyncState>("idle");
   const [syncErrorMessage, setSyncErrorMessage] = useState<string | null>(null);
 
-  const handleSync = async (targetUserId?: string | null) => {
+  const refreshCounts = useCallback((targetUid?: string | null) => {
+    const uid = targetUid !== undefined ? targetUid : user?.id;
+    const personal = getPersonalRoots(uid);
+    setUserRootsCount(personal.length);
+    setSyncedRootsCount(personal.filter((r) => r.syncState === "synced").length);
+    setUnsyncedRootsCount(personal.filter((r) => r.syncState !== "synced").length);
+    setEdgesCount(getPersonalEdges(uid).length);
+    setStats(getUserStats(uid));
+  }, [user?.id]);
+
+  const handleSync = useCallback(async (targetUserId?: string | null) => {
     const uid = targetUserId !== undefined ? targetUserId : user?.id;
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setSyncStatus("offline");
@@ -53,10 +64,9 @@ export default function ProfilePage() {
       const res = await syncRootsFromCloud(uid);
       if (res.synced) {
         setSyncStatus("synced");
-        const updatedRoots = getStoredRoots(uid).filter((r) => !r.isSeeded);
-        setUserRootsCount(updatedRoots.length);
-        setEdgesCount(getStoredEdges(uid).length);
+        refreshCounts(uid);
       } else {
+        refreshCounts(uid);
         if (res.error === "offline") {
           setSyncStatus("offline");
         } else {
@@ -68,20 +78,12 @@ export default function ProfilePage() {
       setSyncStatus("failed");
       setSyncErrorMessage(err?.message || "Sync connection error");
     }
-  };
+  }, [user?.id, refreshCounts]);
 
   useEffect(() => {
     setActiveUser(user?.id);
-    const s = getUserStats(user?.id);
-    setStats(s);
+    refreshCounts(user?.id);
 
-    const roots = getStoredRoots(user?.id).filter((r) => !r.isSeeded);
-    setUserRootsCount(roots.length);
-
-    const edges = getStoredEdges(user?.id);
-    setEdgesCount(edges.length);
-
-    // Sync user with backend profile and fetch live entitlement status
     if (user?.id) {
       handleSync(user.id);
 
@@ -92,7 +94,11 @@ export default function ProfilePage() {
         })
         .catch(() => {});
     }
-  }, [user?.id]);
+
+    const onUpdate = () => refreshCounts(user?.id);
+    window.addEventListener("deeproots_storage_updated", onUpdate);
+    return () => window.removeEventListener("deeproots_storage_updated", onUpdate);
+  }, [user?.id, handleSync, refreshCounts]);
 
   if (!stats) return null;
 
@@ -209,9 +215,12 @@ export default function ProfilePage() {
                 </span>
                 <span className="text-[12px] text-[#9AAAA0]">
                   {syncStatus === "syncing" && "Connecting to verified cloud storage..."}
-                  {syncStatus === "synced" && "Connected to verified Clerk account"}
+                  {syncStatus === "synced" &&
+                    (unsyncedRootsCount > 0
+                      ? `${syncedRootsCount} backed up · ${unsyncedRootsCount} local pending`
+                      : `${syncedRootsCount} ${syncedRootsCount === 1 ? "discovery" : "discoveries"} backed up`)}
                   {syncStatus === "failed" && (syncErrorMessage || "Failed to sync some discoveries")}
-                  {syncStatus === "offline" && "Discoveries safely stored on this device"}
+                  {syncStatus === "offline" && `${userRootsCount} discoveries safely stored on device`}
                   {syncStatus === "idle" && "Ready to sync with verified account"}
                 </span>
               </div>

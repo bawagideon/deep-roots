@@ -74,6 +74,43 @@ async function searchWikipediaForCandidate(claimText: string): Promise<Retrieved
 }
 
 /**
+ * Verifies whether an AI-returned excerpt is actually grounded in the retrieved reference passage
+ * (preventing hallucinated quotes from elevating a claim to "supported").
+ */
+export function isExcerptGroundedInPassage(excerpt: string, passage: string): boolean {
+  if (!excerpt || !passage) return false;
+  const normalizeText = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const normExcerpt = normalizeText(excerpt);
+  const normPassage = normalizeText(passage);
+
+  if (normExcerpt.length < 12 || normPassage.length < 12) return false;
+  if (normPassage.includes(normExcerpt)) return true;
+
+  const excerptWords = normExcerpt.split(" ").filter((w) => w.length >= 4);
+  if (excerptWords.length < 3) return false;
+
+  const sentences = passage
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => normalizeText(s))
+    .filter((s) => s.length >= 12);
+
+  for (const sentence of sentences) {
+    const matched = excerptWords.filter((w) => sentence.includes(w)).length;
+    if (matched / excerptWords.length >= 0.75) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * LLM-Powered Fact Verification:
  * Asks the language model to assess whether the reference passage factually supports,
  * contradicts, or lacks sufficient proof for the specific claim.
@@ -114,19 +151,33 @@ Rules:
 - "insufficient": The passage is related or on-topic, but does not definitively prove the claim assertion.`;
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4500);
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
-    const res = await model.generateContent(prompt);
-    clearTimeout(timeout);
+    try {
+      const abortPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          controller.abort();
+          reject(new Error("AI evidence verification timed out"));
+        }, 4500);
+      });
 
-    const text = res.response.text();
-    const parsed = JSON.parse(text);
+      const generationPromise = (model.generateContent as any)(prompt, {
+        signal: controller.signal,
+      });
 
-    if (["supported", "contradicted", "insufficient"].includes(parsed.status)) {
-      return {
-        status: parsed.status,
-        excerpt: parsed.excerpt || passage.slice(0, 160),
-      };
+      const res: any = await Promise.race([generationPromise, abortPromise]);
+
+      const text = res.response.text();
+      const parsed = JSON.parse(text);
+
+      if (["supported", "contradicted", "insufficient"].includes(parsed.status)) {
+        return {
+          status: parsed.status,
+          excerpt: typeof parsed.excerpt === "string" ? parsed.excerpt.trim() : "",
+        };
+      }
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   } catch (err) {
     // Model call timed out or failed; fallback safely
@@ -209,6 +260,14 @@ export async function verifyClaimsPass2(claims: Claim[]): Promise<Claim[]> {
       // 1. Try authoritative AI evaluation first
       let evaluation = await verifyPassageWithAI(claim.text, candidate.extract);
 
+      if (evaluation && !isExcerptGroundedInPassage(evaluation.excerpt, candidate.extract)) {
+        // AI returned an excerpt not grounded in the candidate passage: downgrade to insufficient
+        evaluation = {
+          status: "insufficient",
+          excerpt: candidate.extract.slice(0, 180),
+        };
+      }
+
       // 2. Fall back to heuristic if AI unavailable (never awards "supported" on keyword alone)
       if (!evaluation) {
         evaluation = evaluatePassageSupportHeuristic(claim.text, candidate.extract) as any;
@@ -218,7 +277,7 @@ export async function verifyClaimsPass2(claims: Claim[]): Promise<Claim[]> {
         title: `${candidate.title} — Canonical Reference`,
         url: candidate.url,
         retrievedAt: new Date().toISOString(),
-        excerpt: evaluation?.excerpt || candidate.extract.slice(0, 160),
+        excerpt: evaluation?.excerpt || candidate.extract.slice(0, 180),
       };
 
       if (evaluation?.status === "supported") {

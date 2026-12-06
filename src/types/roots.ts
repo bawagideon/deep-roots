@@ -64,6 +64,8 @@ export interface RootsCard {
   modelUsed?: string;
 }
 
+export type RootSyncState = "local" | "syncing" | "synced" | "failed";
+
 export interface StoredRoot {
   id: string;
   userId?: string;
@@ -79,6 +81,9 @@ export interface StoredRoot {
   visual?: any;
   createdAt: string;
   isSeeded?: boolean;
+  syncState?: RootSyncState;
+  lastSyncedAt?: string;
+  lastVisitedAt?: string;
 }
 
 export interface GraphEdge {

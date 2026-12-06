@@ -2,7 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "fs";
 import path from "path";
-import { SEEDED_ROOTS, SEEDED_EDGES, LENSES } from "../src/lib/constants";
+import { SEEDED_ROOTS, SEEDED_EDGES } from "../src/lib/constants";
+import { getDailyRoot } from "../src/lib/storage/store";
+import { computeTruthfulTreeLayout } from "../src/lib/graph/layout";
 import { StoredRoot, GraphEdge } from "../src/types/roots";
 
 describe("Product UX Verification Suite", () => {
@@ -123,6 +125,82 @@ describe("Product UX Verification Suite", () => {
       const evidenceRoutePath = path.join(process.cwd(), "src/app/api/evidence/route.ts");
       const content = fs.readFileSync(evidenceRoutePath, "utf-8");
       assert.ok(content.includes("verifyClaimsPass2"), "Evidence route invokes Pass 2 candidate retrieval");
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // 6. AUDIT FIXES: DYNAMIC DAILY ROOT, TRUTHFUL EDGES & SYNC INTEGRITY
+  // --------------------------------------------------------------------------
+  describe("6. Dynamic Daily Root, Truthful Tree Edges & Field-Guide UX", () => {
+    it("getDailyRoot deterministically selects across dates and separates starter from personal", () => {
+      const starterOnly = SEEDED_ROOTS.map((r) => ({ ...r, isSeeded: true }));
+      const picks = new Set([
+        getDailyRoot(starterOnly, "2026-12-01").root.id,
+        getDailyRoot(starterOnly, "2026-12-02").root.id,
+        getDailyRoot(starterOnly, "2026-12-03").root.id,
+        getDailyRoot(starterOnly, "2026-12-04").root.id,
+      ]);
+      assert.ok(picks.size > 1, "Daily starter root must rotate deterministically across dates rather than hardcoding one card");
+      assert.equal(getDailyRoot(starterOnly, "2026-12-04").isPersonalized, false);
+
+      // When user has personal discoveries, getDailyRoot personalizes from them
+      const withPersonal: StoredRoot[] = [
+        ...starterOnly,
+        { ...SEEDED_ROOTS[0], id: "user-root-1", title: "My Obsidian", isSeeded: false },
+      ];
+      const personalPick = getDailyRoot(withPersonal, "2026-12-04");
+      assert.equal(personalPick.isPersonalized, true);
+      assert.equal(personalPick.root.id, "user-root-1");
+    });
+
+    it("computeTruthfulTreeLayout renders only real persisted edges and leaves unlinked roots unconnected", () => {
+      const personalA: StoredRoot = { ...SEEDED_ROOTS[0], id: "u-a", title: "Root A", lenses: ["tech"], isSeeded: false };
+      const personalB: StoredRoot = { ...SEEDED_ROOTS[1], id: "u-b", title: "Root B", lenses: ["language"], isSeeded: false };
+      const unlinkedC: StoredRoot = { ...SEEDED_ROOTS[2], id: "u-c", title: "Unlinked C", lenses: ["money"], isSeeded: false };
+
+      const edges: GraphEdge[] = [
+        {
+          id: "e-ab",
+          fromRoot: "u-a",
+          toRoot: "u-b",
+          type: "parent",
+          why: "Direct rabbit hole from A to B",
+          createdAt: new Date().toISOString(),
+        },
+      ];
+
+      const graph = computeTruthfulTreeLayout([personalA, personalB, unlinkedC], edges, {
+        includeStarter: false,
+      });
+
+      assert.equal(graph.nodes.length, 3);
+      assert.equal(graph.visibleEdges.length, 1, "Only the 1 persisted edge is rendered");
+      assert.equal(graph.connectedCount, 2, "Only A and B belong to connected cluster");
+      assert.equal(graph.unconnectedCount, 1, "Unlinked C has 0 edges and is isolated cleanly");
+
+      // Lens filter drops edges whose endpoints are filtered out
+      const techOnly = computeTruthfulTreeLayout([personalA, personalB, unlinkedC], edges, {
+        includeStarter: false,
+        selectedLens: "tech",
+      });
+      assert.equal(techOnly.nodes.length, 1);
+      assert.equal(techOnly.visibleEdges.length, 0, "Edge hidden when target endpoint filtered out by lens");
+    });
+
+    it("Root card renders systemic layers, passes parentRootId to deepen, and displays sync state", () => {
+      const rootPage = fs.readFileSync(path.join(process.cwd(), "src/app/root/[id]/page.tsx"), "utf-8");
+      assert.ok(rootPage.includes("Hidden layers & systems"), "Roots Card renders card.layers");
+      assert.ok(rootPage.includes("parentRootId: currentActiveRootId"), "Deepen payload sends authoritative parentRootId");
+      assert.ok(rootPage.includes("saveEdge(newEdge)"), "Deepening persists parent-child edge locally");
+      assert.ok(rootPage.includes("Backed up") && rootPage.includes("Sync failed · Retry"), "Truthful sync state indicators present");
+      assert.ok(rootPage.includes("expandedComponentIdx"), "Components unfold inline instead of firing API immediately");
+    });
+
+    it("Store excludes seeded edges from personal link count and tracks pending deletions", () => {
+      const storeContent = fs.readFileSync(path.join(process.cwd(), "src/lib/storage/store.ts"), "utf-8");
+      assert.ok(storeContent.includes("export function getPersonalEdges"), "Exports getPersonalEdges");
+      assert.ok(storeContent.includes("pending_deletes"), "Tracks pending deletions when offline/failed");
+      assert.ok(storeContent.includes("export async function claimPendingGuestRoot"), "Reconciles guest claim with awaited confirmation");
     });
   });
 });

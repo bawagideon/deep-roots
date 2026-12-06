@@ -13,19 +13,22 @@ import {
   Eye,
   ChevronRight,
   Download,
-  Trash2,
   X,
   FileText,
   FileJson,
 } from "lucide-react";
+import { useClerk, useUser } from "@clerk/nextjs";
 import { UserStats } from "@/types/roots";
-import { getUserStats, clearAllData } from "@/lib/storage/store";
+import { getUserStats, clearAllData, clearUserDataOnSignOut } from "@/lib/storage/store";
 import { PaywallModal } from "@/components/paywall/PaywallModal";
 import { exportTreeAsJSON, exportTreeAsMarkdown } from "@/lib/export";
 
 export default function SettingsPage() {
   const router = useRouter();
+  const { signOut } = useClerk();
+  const { user } = useUser();
   const [stats, setStats] = useState<UserStats | null>(null);
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
   const [showPrivacySheet, setShowPrivacySheet] = useState(false);
   const [showHelpSheet, setShowHelpSheet] = useState(false);
@@ -115,7 +118,7 @@ export default function SettingsPage() {
                 Account
               </span>
               <span className="text-[12px] text-[#9AAAA0] truncate block mt-0.5">
-                {stats.profile?.email || "Guest. Save your Tree"}
+                {user?.primaryEmailAddress?.emailAddress || stats.profile?.email || "Guest. Save your Tree"}
               </span>
             </div>
           </div>
@@ -238,13 +241,19 @@ export default function SettingsPage() {
       {/* Bottom Actions */}
       <div className="flex flex-col items-center gap-4 mt-auto">
         <button
-          onClick={() => {
-            alert("Signed out from local session.");
-            router.push("/welcome");
+          disabled={isSigningOut}
+          onClick={async () => {
+            setIsSigningOut(true);
+            try {
+              await clearUserDataOnSignOut();
+              await signOut({ redirectUrl: "/welcome" });
+            } catch {
+              router.push("/welcome");
+            }
           }}
-          className="text-[15px] font-semibold text-[#EAF1EC] hover:text-[#FFC857] transition-colors"
+          className="text-[15px] font-semibold text-[#EAF1EC] hover:text-[#FFC857] disabled:opacity-50 transition-colors"
         >
-          Sign out
+          {isSigningOut ? "Signing out..." : "Sign out"}
         </button>
 
         <button

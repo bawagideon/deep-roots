@@ -3,20 +3,46 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Flame, ArrowRight, Sparkles } from "lucide-react";
+import {
+  Flame,
+  ArrowRight,
+  Sparkles,
+  Camera,
+  Type,
+  Link2,
+  Compass,
+  Check,
+  HardDrive,
+  AlertTriangle,
+} from "lucide-react";
 import { StoredRoot, UserStats, Lens } from "@/types/roots";
 import { LENSES } from "@/lib/constants";
-import { getStoredRoots, getUserStats, saveRoot } from "@/lib/storage/store";
+import {
+  getStoredRoots,
+  getPersonalRoots,
+  getUserStats,
+  getDailyRoot,
+  claimPendingGuestRoot,
+} from "@/lib/storage/store";
+
+const CURIOSITY_PROMPTS = [
+  "Why are airplane windows rounded?",
+  "How does asphalt heal in sunlight?",
+  "Why is blue glass historically rare?",
+];
 
 export default function HomePage() {
   const router = useRouter();
   const [roots, setRoots] = useState<StoredRoot[]>([]);
   const [stats, setStats] = useState<UserStats | null>(null);
   const [greeting, setGreeting] = useState("Good day");
-  const [firstRootPlanted, setFirstRootPlanted] = useState<string | null>(null);
+  const [firstRootPlanted, setFirstRootPlanted] = useState<{
+    title: string;
+    synced: boolean;
+  } | null>(null);
+  const [curiosityInput, setCuriosityInput] = useState("");
 
   useEffect(() => {
-    // Check if first-time user
     const welcomed = localStorage.getItem("deeproots_welcomed");
     if (!welcomed) {
       router.push("/welcome");
@@ -28,22 +54,18 @@ export default function HomePage() {
     else if (currentHour < 18) setGreeting("Good afternoon");
     else setGreeting("Good evening");
 
-    // Process any pending guest root after sign-up
-    const pendingClaim = localStorage.getItem("deeproots_guest_pending_claim");
-    if (pendingClaim) {
-      try {
-        const item = JSON.parse(pendingClaim);
-        saveRoot(item);
-        localStorage.removeItem("deeproots_guest_pending_claim");
-        setFirstRootPlanted(item.title);
-        fetch("/api/claim-guest-root", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(item),
-        }).catch(() => {});
-        window.dispatchEvent(new CustomEvent("deeproots_seed_landed"));
-      } catch {}
-    }
+    // Awaited guest discovery claim with honest status banner
+    claimPendingGuestRoot()
+      .then((res) => {
+        if (res.root) {
+          setFirstRootPlanted({
+            title: res.root.title,
+            synced: Boolean(res.claimed),
+          });
+          window.dispatchEvent(new CustomEvent("deeproots_seed_landed"));
+        }
+      })
+      .catch(() => {});
 
     const refreshData = () => {
       setRoots(getStoredRoots());
@@ -56,6 +78,69 @@ export default function HomePage() {
   }, [router]);
 
   if (!stats) return null;
+
+  const personalRoots = getPersonalRoots();
+  const starterRoots = roots.filter((r) => r.isSeeded);
+  const daily = getDailyRoot(roots);
+
+  // Continue exploring picks most recently visited or created personal discovery
+  const continueRoot =
+    personalRoots.length > 0
+      ? [...personalRoots].sort((a, b) => {
+          const da = new Date(a.lastVisitedAt || a.createdAt).getTime();
+          const db = new Date(b.lastVisitedAt || b.createdAt).getTime();
+          return db - da;
+        })[0]
+      : null;
+
+  const handleCuriositySubmit = (e: React.FormEvent, preset?: string) => {
+    e.preventDefault();
+    const query = (preset || curiosityInput).trim();
+    if (!query) return;
+
+    const scanId = `scan-${Date.now()}`;
+    const isUrl = /^https?:\/\//i.test(query);
+    sessionStorage.setItem(
+      `deeproots_pending_${scanId}`,
+      JSON.stringify({
+        inputKind: isUrl ? "link" : query.includes("?") ? "question" : "text",
+        inputText: query,
+      })
+    );
+    router.push(`/scan/${scanId}`);
+  };
+
+  const renderSyncMiniPill = (root: StoredRoot) => {
+    if (root.isSeeded) {
+      return (
+        <span className="px-2 py-0.5 rounded-full bg-[#1D2822] border border-[#2A372F] text-[10px] font-semibold text-[#9AAAA0]">
+          Example
+        </span>
+      );
+    }
+    if (root.syncState === "synced") {
+      return (
+        <span className="px-2 py-0.5 rounded-full bg-[#1B291B] text-[10px] font-bold text-[#9BE564] flex items-center gap-1">
+          <Check className="w-2.5 h-2.5 stroke-[3]" />
+          Synced
+        </span>
+      );
+    }
+    if (root.syncState === "failed") {
+      return (
+        <span className="px-2 py-0.5 rounded-full bg-[#291B1B] text-[10px] font-bold text-[#FF9B7A] flex items-center gap-1">
+          <AlertTriangle className="w-2.5 h-2.5" />
+          Retry
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 rounded-full bg-[#1D2822] text-[10px] font-semibold text-[#9AAAA0] flex items-center gap-1">
+        <HardDrive className="w-2.5 h-2.5" />
+        Local
+      </span>
+    );
+  };
 
   return (
     <div className="flex flex-col min-h-screen px-6 pt-10 pb-28">
@@ -74,6 +159,7 @@ export default function HomePage() {
         <div className="flex items-center gap-2">
           <Link
             href="/me"
+            aria-label="Exploration Progress"
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1D2822] border border-[#2A372F] hover:border-[#FFC857]/50 transition-all text-[#EAF1EC]"
           >
             <Flame className="w-4 h-4 text-[#FFC857] fill-[#FFC857]" />
@@ -82,10 +168,72 @@ export default function HomePage() {
 
           <Link
             href="/profile"
+            aria-label="Account Profile"
             className="w-9 h-9 rounded-full bg-[#151D18] border border-[#2A372F] hover:border-[#FFC857] flex items-center justify-center text-[14px] font-bold text-[#EAF1EC] transition-all"
           >
             {stats.profile?.displayName?.charAt(0) || "E"}
           </Link>
+        </div>
+      </div>
+
+      {/* Prominent Curiosity Entry Point */}
+      <div className="bg-[#151D18] border border-[#2A372F] rounded-[22px] p-4 mb-6 shadow-sm">
+        <form onSubmit={(e) => handleCuriositySubmit(e)} className="flex items-center gap-2 mb-3">
+          <input
+            type="text"
+            value={curiosityInput}
+            onChange={(e) => setCuriosityInput(e.target.value)}
+            placeholder="What have you always wondered about?"
+            aria-label="What have you always wondered about?"
+            className="flex-1 bg-[#0E1411] border border-[#2A372F] focus:border-[#FFC857] rounded-[14px] px-3.5 h-11 text-[14px] text-[#EAF1EC] placeholder-[#6D7D74] outline-none transition-colors"
+          />
+          <button
+            type="submit"
+            disabled={!curiosityInput.trim()}
+            aria-label="Explore topic"
+            className="w-11 h-11 rounded-[14px] bg-[#FFC857] hover:bg-[#E5B040] disabled:opacity-40 text-[#0E1411] flex items-center justify-center flex-shrink-0 transition-all"
+          >
+            <ArrowRight className="w-5 h-5 stroke-[2.4]" />
+          </button>
+        </form>
+
+        {/* Quick Launch Entry Modes */}
+        <div className="flex items-center gap-2 mb-3">
+          <Link
+            href="/scan?mode=photo"
+            className="flex-1 h-9 rounded-[12px] bg-[#1D2822] hover:bg-[#23312A] border border-[#2A372F] text-[12px] font-semibold text-[#EAF1EC] flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Camera className="w-3.5 h-3.5 text-[#FFC857]" />
+            <span>Photo</span>
+          </Link>
+          <Link
+            href="/scan?mode=type"
+            className="flex-1 h-9 rounded-[12px] bg-[#1D2822] hover:bg-[#23312A] border border-[#2A372F] text-[12px] font-semibold text-[#EAF1EC] flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Type className="w-3.5 h-3.5 text-[#5FE0E8]" />
+            <span>Type</span>
+          </Link>
+          <Link
+            href="/scan?mode=link"
+            className="flex-1 h-9 rounded-[12px] bg-[#1D2822] hover:bg-[#23312A] border border-[#2A372F] text-[12px] font-semibold text-[#EAF1EC] flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Link2 className="w-3.5 h-3.5 text-[#9BE564]" />
+            <span>Link</span>
+          </Link>
+        </div>
+
+        {/* One-tap curiosity prompts */}
+        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none whitespace-nowrap">
+          {CURIOSITY_PROMPTS.map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              onClick={(e) => handleCuriositySubmit(e, prompt)}
+              className="px-2.5 py-1 rounded-full bg-[#0E1411] border border-[#2A372F] hover:border-[#FFC857]/50 text-[11px] text-[#9AAAA0] hover:text-[#EAF1EC] transition-colors"
+            >
+              {prompt}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -101,7 +249,10 @@ export default function HomePage() {
                 Your first root is planted!
               </div>
               <div className="text-[12px] text-[#F3E7C4]">
-                &ldquo;{firstRootPlanted}&rdquo; was saved to your Tree.
+                &ldquo;{firstRootPlanted.title}&rdquo;{" "}
+                {firstRootPlanted.synced
+                  ? "was backed up to your cloud Tree."
+                  : "was saved on this device."}
               </div>
             </div>
           </div>
@@ -114,26 +265,45 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* Root of the Day Card */}
+      {/* Dynamic Deterministic Daily Root Card */}
       <Link
-        href="/root/root-quarantine"
-        className="group relative bg-[#151D18] hover:bg-[#18221C] border border-[#2A372F] hover:border-[#FFC857]/50 rounded-card p-5 mb-8 transition-all shadow-sm"
+        href={`/root/${daily.root.id}`}
+        className="group relative bg-[#151D18] hover:bg-[#18221C] border border-[#2A372F] hover:border-[#FFC857]/50 rounded-card p-5 mb-6 transition-all shadow-sm"
       >
-        <div className="flex items-center gap-2 mb-2">
-          <span className="text-[11px] font-bold tracking-wider text-[#FFC857] uppercase">
-            Root of the day
-          </span>
-          <span className="w-1.5 h-1.5 rounded-full bg-[#7FB8FF]" />
-          <span className="text-[12px] text-[#9AAAA0] font-medium">Language</span>
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold tracking-wider text-[#FFC857] uppercase">
+              {daily.isPersonalized ? "Your Root of the day" : "Daily Starter Root"}
+            </span>
+            {daily.root.lenses?.[0] && (
+              <>
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{
+                    backgroundColor: LENSES[daily.root.lenses[0]]?.color || "#7FB8FF",
+                  }}
+                />
+                <span className="text-[12px] text-[#9AAAA0] font-medium">
+                  {LENSES[daily.root.lenses[0]]?.label || "Explore"}
+                </span>
+              </>
+            )}
+          </div>
+
+          {!daily.isPersonalized && (
+            <span className="px-2 py-0.5 rounded-full bg-[#1D2822] border border-[#2A372F] text-[10px] font-semibold text-[#9AAAA0]">
+              Curated Example
+            </span>
+          )}
         </div>
 
         <div className="flex items-center justify-between mt-2">
           <div className="pr-4">
-            <h2 className="text-[26px] font-extrabold text-[#EAF1EC] tracking-tight">
-              Quarantine
+            <h2 className="text-[24px] font-extrabold text-[#EAF1EC] tracking-tight">
+              {daily.root.title}
             </h2>
-            <p className="text-[14px] text-[#9AAAA0] leading-snug mt-1">
-              A word you use that is a number in disguise.
+            <p className="text-[14px] text-[#9AAAA0] leading-snug mt-1 line-clamp-2">
+              {daily.root.card?.oneLiner || daily.root.card?.root?.headline}
             </p>
           </div>
 
@@ -143,14 +313,36 @@ export default function HomePage() {
         </div>
       </Link>
 
-      {/* This Week - Lens Exploration Rings */}
+      {/* Truthful Continue Exploring Banner (Only when user has real discoveries) */}
+      {continueRoot && (
+        <Link
+          href={`/root/${continueRoot.id}`}
+          className="mb-7 p-4 rounded-[18px] bg-[#151D18] hover:bg-[#1D2822] border border-[#2A372F] hover:border-[#5FE0E8]/40 flex items-center justify-between gap-3 transition-all group"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5FE0E8] mb-0.5">
+              <Compass className="w-3.5 h-3.5" />
+              <span>Continue exploring</span>
+            </div>
+            <h3 className="text-[15px] font-bold text-[#EAF1EC] truncate">
+              {continueRoot.title}
+            </h3>
+            <p className="text-[12px] text-[#9AAAA0] truncate mt-0.5">
+              {continueRoot.card?.nextQuestions?.[0]?.text || continueRoot.card?.oneLiner}
+            </p>
+          </div>
+          <ArrowRight className="w-4 h-4 text-[#9AAAA0] group-hover:text-[#FFC857] flex-shrink-0" />
+        </Link>
+      )}
+
+      {/* This Week - Real Lens Exploration Rings */}
       <div className="mb-8">
         <div className="flex items-baseline justify-between mb-4">
           <h2 className="text-[18px] font-bold text-[#EAF1EC] tracking-tight">
-            This week
+            Your lenses
           </h2>
           <span className="text-[12px] text-[#9AAAA0]">
-            Points out of 10 per lens
+            Real scans per lens (out of 10)
           </span>
         </div>
 
@@ -164,7 +356,6 @@ export default function HomePage() {
 
             return (
               <div key={key} className="flex flex-col items-center">
-                {/* SVG Progress Ring */}
                 <div className="relative w-12 h-12 flex items-center justify-center mb-1.5">
                   <svg className="w-12 h-12 -rotate-90" viewBox="0 0 36 36">
                     <circle
@@ -201,23 +392,23 @@ export default function HomePage() {
         </div>
       </div>
 
-      {/* Recent Roots Section */}
+      {/* Personal Discoveries vs Curated Starter Examples */}
       <div>
         <div className="flex items-baseline justify-between mb-3">
           <h2 className="text-[18px] font-bold text-[#EAF1EC] tracking-tight">
-            Recent roots
+            {personalRoots.length > 0 ? "Your recent discoveries" : "Explore starter examples"}
           </h2>
           <Link
             href="/tree"
             className="text-[13px] font-semibold text-[#FFC857] hover:underline"
           >
-            See all
+            Open Tree
           </Link>
         </div>
 
-        <div className="flex flex-col gap-2.5">
-          {roots.slice(0, 5).map((root) => {
-            return (
+        {personalRoots.length > 0 ? (
+          <div className="flex flex-col gap-2.5">
+            {personalRoots.slice(0, 5).map((root) => (
               <Link
                 key={root.id}
                 href={`/root/${root.id}`}
@@ -228,16 +419,19 @@ export default function HomePage() {
                     {root.title.charAt(0).toUpperCase()}
                   </div>
                   <div className="min-w-0">
-                    <h3 className="text-[15px] font-bold text-[#EAF1EC] tracking-tight truncate">
-                      {root.title}
-                    </h3>
-                    <p className="text-[12px] text-[#9AAAA0] truncate">
-                      {root.card.components?.length || 4} parts · {root.depth > 0 ? `Depth ${root.depth}` : "Origin scan"}
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-[15px] font-bold text-[#EAF1EC] tracking-tight truncate">
+                        {root.title}
+                      </h3>
+                      {renderSyncMiniPill(root)}
+                    </div>
+                    <p className="text-[12px] text-[#9AAAA0] truncate mt-0.5">
+                      {root.card?.components?.length || 3} parts ·{" "}
+                      {root.depth > 0 ? `Depth ${root.depth}` : "Origin scan"}
                     </p>
                   </div>
                 </div>
 
-                {/* Lens Color Dots */}
                 <div className="flex items-center gap-1.5 flex-shrink-0">
                   {root.lenses?.slice(0, 3).map((l) => (
                     <span
@@ -248,9 +442,46 @@ export default function HomePage() {
                   ))}
                 </div>
               </Link>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            {starterRoots.slice(0, 3).map((root) => (
+              <Link
+                key={root.id}
+                href={`/root/${root.id}`}
+                className="flex items-center justify-between p-3.5 bg-[#151D18] hover:bg-[#1D2822] border border-[#2A372F] rounded-card transition-all"
+              >
+                <div className="flex items-center gap-3 min-w-0 pr-3">
+                  <div className="w-11 h-11 rounded-[14px] bg-[#1D2822] border border-[#2A372F] flex items-center justify-center text-lg flex-shrink-0 font-bold text-[#9AAAA0]">
+                    {root.title.charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-[15px] font-bold text-[#EAF1EC] tracking-tight truncate">
+                        {root.title}
+                      </h3>
+                      {renderSyncMiniPill(root)}
+                    </div>
+                    <p className="text-[12px] text-[#9AAAA0] truncate mt-0.5">
+                      {root.card?.oneLiner}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  {root.lenses?.slice(0, 3).map((l) => (
+                    <span
+                      key={l}
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: LENSES[l]?.color || "#FFC857" }}
+                    />
+                  ))}
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

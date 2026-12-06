@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { decomposeInput } from "@/lib/ai/decomposition";
 import { getClientIdentifier, checkAndIncrementQuota, refundQuota } from "@/lib/security/quota";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { persistRootGraphToSupabase } from "@/lib/persistence/roots-db";
+import { Lens, StoredRoot } from "@/types/roots";
 
 export async function POST(req: NextRequest) {
   const startTime = Date.now();
@@ -194,39 +196,38 @@ export async function POST(req: NextRequest) {
     });
 
     const rootId = `root-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let persistedOk = false;
+    let persistenceError: string | undefined;
 
-    // 6. If user is authenticated, persist root and claims directly in Supabase
+    // 6. If user is authenticated, atomically persist root and claims directly in Supabase
     if (userId) {
       try {
-        await supabaseAdmin.from("roots").upsert({
+        const storedRoot: StoredRoot = {
           id: rootId,
-          user_id: userId,
+          userId,
           depth: 0,
-          input_kind: inputKind,
+          inputKind,
+          inputText: inputText || undefined,
           title: card.title,
-          input_text: inputText || null,
           card,
-          prompt_version: card.promptVersion || "v3.0",
-          model: card.modelUsed || "gemini-3.8-flash",
-          status: "ready",
-          created_at: new Date().toISOString(),
+          lenses: (card.lenses as Lens[]) || [],
+          createdAt: new Date().toISOString(),
+        };
+
+        const persistRes = await persistRootGraphToSupabase({
+          userId,
+          root: storedRoot,
+          skipOwnershipCheck: true,
         });
 
-        if (Array.isArray(card.claims)) {
-          for (const claim of card.claims) {
-            await supabaseAdmin.from("claims").upsert({
-              id: `${rootId}_${claim.id}`,
-              root_id: rootId,
-              local_id: claim.id,
-              text: claim.text,
-              claim_type: claim.status === "established" ? "fact" : "interpretation",
-              evidence_status: claim.evidenceStatus || "unverified",
-              created_at: new Date().toISOString(),
-            });
-          }
+        persistedOk = persistRes.ok && persistRes.persistedInCloud;
+        if (!persistRes.ok) {
+          persistenceError = persistRes.error;
+          console.warn("Direct scan root persistence failed:", persistRes.error);
         }
       } catch (saveErr: any) {
-        console.warn("Direct scan root persistence notice:", saveErr.message);
+        persistenceError = saveErr?.message || "Database save error";
+        console.warn("Direct scan root persistence notice:", persistenceError);
       }
     }
 
@@ -247,6 +248,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       rootId,
       card,
+      persistedInCloud: Boolean(userId && persistedOk),
+      persistenceError,
       quota,
     });
   } catch (error: any) {

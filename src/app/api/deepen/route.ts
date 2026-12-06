@@ -4,7 +4,8 @@ import { getClientIdentifier, checkAndIncrementQuota, refundQuota } from "@/lib/
 import { getEntitlements } from "@/lib/security/entitlements";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { SEEDED_ROOTS } from "@/lib/constants";
-import { createHash } from "crypto";
+import { persistRootGraphToSupabase } from "@/lib/persistence/roots-db";
+import { StoredRoot, GraphEdge, Lens } from "@/types/roots";
 
 export const dynamic = "force-dynamic";
 
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest) {
         authoritativeDepth = (parentRoot.depth || 0) + 1;
         verifiedParentId = parentRoot.id;
       } else if (isSeeded) {
-        authoritativeDepth = (json.currentDepth || 0) + 1;
+        authoritativeDepth = 1;
         verifiedParentId = parentRootId;
       } else {
         return NextResponse.json(
@@ -98,8 +99,9 @@ export async function POST(req: NextRequest) {
         );
       }
     } else {
-      // Guest calculation (safe fallback capped to 1)
-      authoritativeDepth = Math.max(1, (Number(json.currentDepth) || 0) + 1);
+      // Guest calculation (clamped non-negative, never trusts negative currentDepth)
+      const safeGuestCurrentDepth = Math.max(0, Math.floor(Number(json.currentDepth) || 0));
+      authoritativeDepth = safeGuestCurrentDepth + 1;
     }
 
     // 3. Validate Authoritative Depth Limits against Entitlements
@@ -166,83 +168,56 @@ export async function POST(req: NextRequest) {
     });
 
     const childRootId = `root-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const edgeType: GraphEdge["type"] =
+      json.questionKind === "cause"
+        ? "cause"
+        : json.questionKind === "compare" || json.questionKind === "contradiction"
+        ? "contrast"
+        : "parent";
 
-    // 6. Persist child root, claims, sources, and edge if user is authenticated
-    if (userId && verifiedParentId) {
-      // Upsert Child Root
-      const { error: rootError } = await supabaseAdmin.from("roots").upsert({
-        id: childRootId,
-        user_id: userId,
-        parent_id: verifiedParentId,
-        depth: authoritativeDepth,
-        input_kind: "question",
-        title: childCard.title,
-        input_text: questionText,
-        card: childCard,
-        prompt_version: childCard.promptVersion || "v3.0",
-        model: childCard.modelUsed || "gemini-3.8-flash",
-        status: "ready",
-        created_at: new Date().toISOString(),
-      });
-
-      if (rootError) {
-        console.error("Failed to persist deepened child root:", rootError.message);
-        throw new Error("Failed to persist child root in database.");
-      }
-
-      // Upsert Child Claims & Sources
-      if (Array.isArray(childCard.claims)) {
-        for (const claim of childCard.claims) {
-          const claimDbId = `${childRootId}_${claim.id}`;
-          const { error: claimErr } = await supabaseAdmin.from("claims").upsert({
-            id: claimDbId,
-            root_id: childRootId,
-            user_id: userId,
-            local_id: claim.id,
-            text: claim.text,
-            claim_type: claim.status === "established" ? "fact" : "interpretation",
-            evidence_status: claim.evidenceStatus || "unverified",
-            created_at: new Date().toISOString(),
-          });
-
-          if (claimErr) {
-            console.error(`Failed to persist child claim ${claimDbId}:`, claimErr.message);
-          }
-
-          if (Array.isArray(claim.sources)) {
-            for (const src of claim.sources) {
-              const urlHash = createHash("sha256").update(src.url || "").digest("hex").slice(0, 10);
-              await supabaseAdmin.from("claim_sources").upsert({
-                id: `${claimDbId}_src_${urlHash}`,
-                claim_id: claimDbId,
-                user_id: userId,
-                title: src.title,
-                url: src.url,
-                retrieved_at: src.retrievedAt || new Date().toISOString(),
-                excerpt: src.excerpt || null,
-              });
-            }
-          }
+    const createdEdge: GraphEdge | null = verifiedParentId
+      ? {
+          id: `edge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fromRoot: verifiedParentId,
+          toRoot: childRootId,
+          type: edgeType,
+          why: questionText || `Deepened into ${targetComponent || "rabbit hole"}`,
+          createdBy: "ai",
+          createdAt: nowIso,
         }
-      }
+      : null;
 
-      // Upsert Edge linking parent to child
-      const edgeId = `edge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const { error: edgeErr } = await supabaseAdmin.from("edges").upsert({
-        id: edgeId,
-        user_id: userId,
-        from_root: verifiedParentId,
-        to_root: childRootId,
-        type: kind === "cause" ? "cause" : kind === "compare" ? "contrast" : "parent",
-        why: questionText || `Deepened into ${targetComponent || "rabbit hole"}`,
-        created_by: "ai",
-        created_at: new Date().toISOString(),
+    let persistedInCloud = false;
+
+    // 6. Atomically persist child root, claims, sources, and edge if user is authenticated
+    if (userId && verifiedParentId) {
+      const childStoredRoot: StoredRoot = {
+        id: childRootId,
+        userId,
+        parentId: verifiedParentId,
+        depth: authoritativeDepth,
+        inputKind: "question",
+        inputText: questionText || targetComponent,
+        title: childCard.title,
+        card: childCard,
+        lenses: (childCard.lenses as Lens[]) || [],
+        createdAt: nowIso,
+      };
+
+      const persistRes = await persistRootGraphToSupabase({
+        userId,
+        root: childStoredRoot,
+        edges: createdEdge ? [createdEdge] : [],
+        skipOwnershipCheck: true,
       });
 
-      if (edgeErr) {
-        console.error("Failed to persist deepen graph edge:", edgeErr.message);
-        throw new Error("Failed to persist parent-child relationship edge.");
+      if (!persistRes.ok) {
+        console.error("Failed to atomically persist deepened rabbit hole:", persistRes.error);
+        throw new Error(persistRes.error || "Failed to persist deepened rabbit hole in database.");
       }
+
+      persistedInCloud = persistRes.persistedInCloud;
     }
 
     // 7. Log run asynchronously
@@ -264,7 +239,8 @@ export async function POST(req: NextRequest) {
       card: childCard,
       depth: authoritativeDepth,
       parentId: verifiedParentId,
-      persistedInCloud: Boolean(userId),
+      edge: createdEdge,
+      persistedInCloud,
       quota,
     });
   } catch (error: any) {

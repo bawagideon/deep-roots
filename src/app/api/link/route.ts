@@ -1,13 +1,44 @@
 import { NextRequest, NextResponse } from "next/server";
 import { StoredRoot, GraphEdge } from "@/types/roots";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import {
+  getClientIdentifier,
+  checkAndIncrementQuota,
+  refundQuota,
+} from "@/lib/security/quota";
+
+const MAX_LINK_BODY_BYTES = 131_072; // 128 KB
 
 export async function POST(req: NextRequest) {
-  try {
-    const { newRoot, existingRoots }: { newRoot: StoredRoot; existingRoots: StoredRoot[] } =
-      await req.json();
+  let reservedClientId: string | null = null;
 
-    if (!newRoot || !existingRoots || existingRoots.length === 0) {
+  try {
+    const contentLength = Number(req.headers.get("content-length") || 0);
+    if (contentLength > MAX_LINK_BODY_BYTES) {
+      return NextResponse.json(
+        { error: "Link evaluation payload is too large." },
+        { status: 413 }
+      );
+    }
+
+    const rawText = await req.text();
+    if (rawText.length > MAX_LINK_BODY_BYTES) {
+      return NextResponse.json(
+        { error: "Link evaluation payload is too large." },
+        { status: 413 }
+      );
+    }
+
+    let body: { newRoot?: StoredRoot; existingRoots?: StoredRoot[] };
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    }
+
+    const { newRoot, existingRoots } = body;
+
+    if (!newRoot || !Array.isArray(existingRoots) || existingRoots.length === 0) {
       return NextResponse.json({ edges: [], unexpected: null });
     }
 
@@ -15,10 +46,41 @@ export async function POST(req: NextRequest) {
     let unexpectedEdge: GraphEdge | null = null;
 
     // Filter candidates (exclude self)
-    const candidates = existingRoots.filter((r) => r.id !== newRoot.id).slice(0, 5);
+    const candidates = existingRoots.filter((r) => r && r.id !== newRoot.id).slice(0, 5);
     if (candidates.length === 0) {
       return NextResponse.json({ edges: [], unexpected: null });
     }
+
+    const { clientId, userId } = await getClientIdentifier(req);
+    const quota = await checkAndIncrementQuota(clientId, userId, "link");
+
+    if (quota.isKillSwitch) {
+      return NextResponse.json(
+        {
+          error: "Cross-link evaluation is temporarily paused for maintenance.",
+          code: "PROVIDER_UNAVAILABLE",
+        },
+        { status: 503 }
+      );
+    }
+
+    if (!quota.allowed) {
+      const isUnavailable =
+        quota.error === "QUOTA_SERVICE_UNAVAILABLE" ||
+        quota.error === "DATABASE_CONNECTION_ERROR";
+      return NextResponse.json(
+        {
+          error: isUnavailable
+            ? "Cross-link quota service is temporarily unavailable."
+            : "Daily cross-link limit reached.",
+          code: isUnavailable ? "QUOTA_SERVICE_UNAVAILABLE" : "QUOTA_EXCEEDED",
+          quota,
+        },
+        { status: isUnavailable ? 503 : 429 }
+      );
+    }
+
+    reservedClientId = clientId;
 
     const geminiKey = process.env.GEMINI_API_KEY;
 
@@ -99,6 +161,11 @@ Determine if any genuine relationships exist.`;
 
     return NextResponse.json({ edges: createdEdges, unexpected: unexpectedEdge });
   } catch (error: any) {
+    if (reservedClientId) {
+      try {
+        await refundQuota(reservedClientId, "link");
+      } catch {}
+    }
     console.error("Link API error:", error);
     return NextResponse.json(
       { error: "Failed to evaluate cross-scan links" },
