@@ -14,6 +14,7 @@ import {
   Check,
   HardDrive,
   AlertTriangle,
+  Shuffle,
 } from "lucide-react";
 import { StoredRoot, UserStats, Lens } from "@/types/roots";
 import { LENSES } from "@/lib/constants";
@@ -25,10 +26,22 @@ import {
   claimPendingGuestRoot,
 } from "@/lib/storage/store";
 
-const CURIOSITY_PROMPTS = [
-  "Why are airplane windows rounded?",
-  "How does asphalt heal in sunlight?",
-  "Why is blue glass historically rare?",
+const CURIOSITY_PROMPT_SETS = [
+  [
+    "Why are airplane windows rounded?",
+    "How does asphalt heal in sunlight?",
+    "Why is blue glass historically rare?",
+  ],
+  [
+    "Why are chip bags filled with nitrogen?",
+    "How do shipping containers enforce precision?",
+    "Why do spiral staircases wind clockwise?",
+  ],
+  [
+    "How did Venetian quarantine coin our word?",
+    "Why do barcodes carry a silent check digit?",
+    "Why do manhole covers never fall inside?",
+  ],
 ];
 
 export default function HomePage() {
@@ -41,6 +54,7 @@ export default function HomePage() {
     synced: boolean;
   } | null>(null);
   const [curiosityInput, setCuriosityInput] = useState("");
+  const [promptSetIndex, setPromptSetIndex] = useState(0);
 
   useEffect(() => {
     const welcomed = localStorage.getItem("deeproots_welcomed");
@@ -82,6 +96,12 @@ export default function HomePage() {
   const personalRoots = getPersonalRoots();
   const starterRoots = roots.filter((r) => r.isSeeded);
   const daily = getDailyRoot(roots);
+  const activePrompts =
+    CURIOSITY_PROMPT_SETS[promptSetIndex % CURIOSITY_PROMPT_SETS.length];
+  const dailyPrimaryLens = daily.root.lenses?.[0];
+  const dailyAccentColor = dailyPrimaryLens
+    ? LENSES[dailyPrimaryLens]?.color || "#FFC857"
+    : "#FFC857";
 
   // Continue exploring picks most recently visited or created personal discovery
   const continueRoot =
@@ -222,18 +242,29 @@ export default function HomePage() {
           </Link>
         </div>
 
-        {/* One-tap curiosity prompts */}
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none whitespace-nowrap">
-          {CURIOSITY_PROMPTS.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              onClick={(e) => handleCuriositySubmit(e, prompt)}
-              className="px-2.5 py-1 rounded-full bg-[#0E1411] border border-[#2A372F] hover:border-[#FFC857]/50 text-[11px] text-[#9AAAA0] hover:text-[#EAF1EC] transition-colors"
-            >
-              {prompt}
-            </button>
-          ))}
+        {/* One-tap curiosity prompts + Shuffle */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none whitespace-nowrap">
+            {activePrompts.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                onClick={(e) => handleCuriositySubmit(e, prompt)}
+                className="px-2.5 py-1 rounded-full bg-[#0E1411] border border-[#2A372F] hover:border-[#FFC857]/50 text-[11px] text-[#9AAAA0] hover:text-[#EAF1EC] transition-colors"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setPromptSetIndex((i) => (i + 1) % CURIOSITY_PROMPT_SETS.length)}
+            aria-label="Shuffle curiosity prompts"
+            title="Shuffle prompt ideas"
+            className="w-7 h-7 rounded-full bg-[#0E1411] border border-[#2A372F] hover:border-[#FFC857]/50 text-[#9AAAA0] hover:text-[#FFC857] flex items-center justify-center flex-shrink-0 transition-colors"
+          >
+            <Shuffle className="w-3 h-3" />
+          </button>
         </div>
       </div>
 
@@ -268,7 +299,10 @@ export default function HomePage() {
       {/* Dynamic Deterministic Daily Root Card */}
       <Link
         href={`/root/${daily.root.id}`}
-        className="group relative bg-[#151D18] hover:bg-[#18221C] border border-[#2A372F] hover:border-[#FFC857]/50 rounded-card p-5 mb-6 transition-all shadow-sm"
+        style={{
+          boxShadow: `inset 0 1px 0 ${dailyAccentColor}26`,
+        }}
+        className="group relative bg-[#151D18] hover:bg-[#18221C] border border-[#2A372F] hover:border-[#FFC857]/50 rounded-card p-5 mb-6 transition-all shadow-sm overflow-hidden"
       >
         <div className="flex items-center justify-between gap-2 mb-2">
           <div className="flex items-center gap-2">
@@ -280,7 +314,7 @@ export default function HomePage() {
                 <span
                   className="w-1.5 h-1.5 rounded-full"
                   style={{
-                    backgroundColor: LENSES[daily.root.lenses[0]]?.color || "#7FB8FF",
+                    backgroundColor: dailyAccentColor,
                   }}
                 />
                 <span className="text-[12px] text-[#9AAAA0] font-medium">
@@ -299,12 +333,17 @@ export default function HomePage() {
 
         <div className="flex items-center justify-between mt-2">
           <div className="pr-4">
-            <h2 className="text-[24px] font-extrabold text-[#EAF1EC] tracking-tight">
+            <h2 className="font-editorial text-[24px] font-bold text-[#EAF1EC] tracking-tight">
               {daily.root.title}
             </h2>
             <p className="text-[14px] text-[#9AAAA0] leading-snug mt-1 line-clamp-2">
               {daily.root.card?.oneLiner || daily.root.card?.root?.headline}
             </p>
+            <div className="flex items-center gap-2 mt-2.5 text-[11px] font-semibold text-[#6D7D74]">
+              <span>{daily.root.card?.layers?.length || 2} layers</span>
+              <span>·</span>
+              <span>{daily.root.card?.components?.length || 3} parts</span>
+            </div>
           </div>
 
           <div className="w-12 h-12 rounded-full bg-[#FFC857] text-[#0E1411] flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform shadow-[0_2px_8px_rgba(255,200,87,0.3)]">
@@ -355,8 +394,13 @@ export default function HomePage() {
             const strokeDashoffset = circumference - (progress / 100) * circumference;
 
             return (
-              <div key={key} className="flex flex-col items-center">
-                <div className="relative w-12 h-12 flex items-center justify-center mb-1.5">
+              <Link
+                key={key}
+                href={`/tree?lens=${key}`}
+                aria-label={`Filter Tree by ${lens.label} (${count} scans)`}
+                className="flex flex-col items-center group"
+              >
+                <div className="relative w-12 h-12 flex items-center justify-center mb-1.5 group-hover:scale-105 transition-transform">
                   <svg className="w-12 h-12 -rotate-90" viewBox="0 0 36 36">
                     <circle
                       cx="18"
@@ -379,14 +423,14 @@ export default function HomePage() {
                       className="transition-all duration-700 ease-out"
                     />
                   </svg>
-                  <span className="absolute text-[13px] font-bold text-[#EAF1EC]">
+                  <span className="absolute text-[13px] font-bold text-[#EAF1EC] tabular-nums-strict">
                     {count}
                   </span>
                 </div>
-                <span className="text-[11px] font-medium text-[#9AAAA0] tracking-tight truncate max-w-full">
+                <span className="text-[11px] font-medium text-[#9AAAA0] group-hover:text-[#EAF1EC] tracking-tight truncate max-w-full transition-colors">
                   {lens.shortLabel}
                 </span>
-              </div>
+              </Link>
             );
           })}
         </div>
@@ -415,7 +459,14 @@ export default function HomePage() {
                 className="flex items-center justify-between p-3.5 bg-[#151D18] hover:bg-[#1D2822] border border-[#2A372F] rounded-card transition-all"
               >
                 <div className="flex items-center gap-3 min-w-0 pr-3">
-                  <div className="w-11 h-11 rounded-[14px] bg-[#1D2822] border border-[#2A372F] flex items-center justify-center text-lg flex-shrink-0 font-bold text-[#FFC857]">
+                  <div
+                    className="w-11 h-11 rounded-[14px] bg-[#1D2822] border border-[#2A372F] flex items-center justify-center text-lg flex-shrink-0 font-bold"
+                    style={{
+                      color: root.lenses?.[0]
+                        ? LENSES[root.lenses[0]]?.color || "#FFC857"
+                        : "#FFC857",
+                    }}
+                  >
                     {root.title.charAt(0).toUpperCase()}
                   </div>
                   <div className="min-w-0">

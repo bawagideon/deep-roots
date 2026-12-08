@@ -26,17 +26,29 @@ export default function ScanPage() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mode = new URLSearchParams(window.location.search).get("mode");
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get("mode");
+    const q = params.get("q");
     if (mode === "type" || mode === "link" || mode === "photo") {
       setTab(mode);
+    }
+    if (q) {
+      setTextInput(q);
+      if (!mode) setTab("type");
     }
   }, []);
 
   const stats = getUserStats();
   const scansRemaining = Math.max(0, stats.scansLimit - stats.scansToday);
 
-  // Quick hint chips
-  const hintChips = ["A snack", "A coin", "A word on a sign", "A tool", "A proverb"];
+  // Quick curiosity trigger chips
+  const hintChips = [
+    "Why are chip bags mostly air?",
+    "Sourdough fermentation",
+    "Roman concrete",
+    "Barcode check digits",
+    "Post-it micro-adhesive",
+  ];
 
   const handleSelectHint = (hint: string) => {
     setTextInput(hint);

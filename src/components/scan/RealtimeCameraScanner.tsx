@@ -349,6 +349,13 @@ export const RealtimeCameraScanner = forwardRef<
             </div>
           </div>
 
+          {/* Live Optical Scanline Sweep */}
+          <div className="absolute inset-x-4 top-12 bottom-12 overflow-hidden pointer-events-none">
+            <div className="w-full h-full scanline-sweep">
+              <div className="w-full h-0.5 bg-gradient-to-r from-transparent via-[#FFC857]/80 to-transparent shadow-[0_0_12px_rgba(255,200,87,0.6)]" />
+            </div>
+          </div>
+
           {/* Interactive Tracked Bounding Boxes */}
           {regions.map((reg) => {
             const isActive =
@@ -426,8 +433,8 @@ export const RealtimeCameraScanner = forwardRef<
             </div>
           )}
 
-          {/* Quick-capture locked subject CTA pill */}
-          {focusedRegion?.isLocked && (
+          {/* Quick-capture locked subject CTA pill or guidance micro-hint */}
+          {focusedRegion?.isLocked ? (
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
               <button
                 type="button"
@@ -445,6 +452,12 @@ export const RealtimeCameraScanner = forwardRef<
                     : "Scan locked object"}
                 </span>
               </button>
+            </div>
+          ) : (
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#0E1411]/80 backdrop-blur-sm border border-[#2A372F]/80 text-[10px] font-semibold text-[#9AAAA0] whitespace-nowrap">
+              {regions.length > 0
+                ? "Tap any box to target · Hold steady to lock"
+                : "Frame any object, sign, or barcode"}
             </div>
           )}
         </div>

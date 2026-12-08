@@ -1,13 +1,21 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { RotateCcw } from "lucide-react";
 import { Haptics, isLowPowerDevice, prefersReducedMotion } from "@/lib/motion/haptics";
+
+export interface UnearthCitation {
+  id: string;
+  label?: string;
+  onClick: () => void;
+}
 
 interface UnearthRevealProps {
   headline: string;
   body: string;
   tag?: string;
   autoPlay?: boolean;
+  citations?: UnearthCitation[];
   onRevealed?: () => void;
   className?: string;
 }
@@ -17,29 +25,40 @@ export function UnearthReveal({
   body,
   tag = "THE ROOT",
   autoPlay = true,
+  citations,
   onRevealed,
   className = "",
 }: UnearthRevealProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+  const onRevealedRef = useRef(onRevealed);
+
   const [isLit, setIsLit] = useState(false);
   const [activeWords, setActiveWords] = useState<number[]>([]);
   const [showBody, setShowBody] = useState(false);
   const [revealed, setRevealed] = useState(false);
 
-  const words = React.useMemo(() => headline.split(/\s+/), [headline]);
-
   useEffect(() => {
-    if (!autoPlay) return;
+    onRevealedRef.current = onRevealed;
+  }, [onRevealed]);
 
-    const timer = setTimeout(() => {
-      triggerReveal();
-    }, 150);
+  const words = React.useMemo(
+    () => headline.trim().split(/\s+/).filter(Boolean),
+    [headline]
+  );
 
-    return () => clearTimeout(timer);
-  }, [autoPlay, headline]);
+  const triggerReveal = useCallback(() => {
+    if (cleanupRef.current) {
+      cleanupRef.current();
+      cleanupRef.current = null;
+    }
 
-  const triggerReveal = () => {
+    setIsLit(false);
+    setActiveWords([]);
+    setShowBody(false);
+    setRevealed(false);
+
     const isReduced = prefersReducedMotion();
     const isLow = isLowPowerDevice();
 
@@ -48,13 +67,19 @@ export function UnearthReveal({
       setActiveWords(words.map((_, i) => i));
       setShowBody(true);
       setRevealed(true);
-      onRevealed?.();
+      onRevealedRef.current?.();
       return;
     }
 
     const cv = canvasRef.current;
     const container = containerRef.current;
-    if (!cv || !container) return;
+    if (!cv || !container) {
+      setIsLit(true);
+      setActiveWords(words.map((_, i) => i));
+      setShowBody(true);
+      setRevealed(true);
+      return;
+    }
 
     const rect = container.getBoundingClientRect();
     const W = rect.width || 300;
@@ -67,7 +92,13 @@ export function UnearthReveal({
     cv.style.height = `${H}px`;
 
     const ctx = cv.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) {
+      setIsLit(true);
+      setActiveWords(words.map((_, i) => i));
+      setShowBody(true);
+      setRevealed(true);
+      return;
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // Soil particle distribution
@@ -93,19 +124,22 @@ export function UnearthReveal({
     const t0 = performance.now();
     let rafId = 0;
 
-    // Timeline triggers
-    const timerLit = setTimeout(() => setIsLit(true), 260);
+    // Timeline triggers scaled cleanly for any word count
+    const wordStep = Math.min(80, Math.max(45, Math.floor(650 / Math.max(1, words.length))));
+    const bodyDelay = Math.max(900, 380 + words.length * wordStep + 140);
+
+    const timerLit = setTimeout(() => setIsLit(true), 220);
     const wordTimers = words.map((_, i) =>
       setTimeout(() => {
-        setActiveWords((prev) => [...prev, i]);
-      }, 380 + i * 80)
+        setActiveWords((prev) => (prev.includes(i) ? prev : [...prev, i]));
+      }, 320 + i * wordStep)
     );
-    const timerHaptic = setTimeout(() => Haptics.unearth(), 520);
+    const timerHaptic = setTimeout(() => Haptics.unearth(), 460);
     const timerBody = setTimeout(() => {
       setShowBody(true);
       setRevealed(true);
-      onRevealed?.();
-    }, 1000);
+      onRevealedRef.current?.();
+    }, bodyDelay);
 
     // Particle dispersal animation loop
     function frame(now: number) {
@@ -113,7 +147,7 @@ export function UnearthReveal({
       if (!ctx) return;
       ctx.clearRect(0, 0, W, H);
 
-      const k = t > 250 ? Math.min(1, (t - 250) / 850) : 0;
+      const k = t > 220 ? Math.min(1, (t - 220) / 820) : 0;
       const e = 1 - Math.pow(1 - k, 3);
 
       particles.forEach((p) => {
@@ -129,7 +163,7 @@ export function UnearthReveal({
         ctx.fill();
       });
 
-      if (t < 1150) {
+      if (t < 1100) {
         rafId = requestAnimationFrame(frame);
       } else {
         ctx.clearRect(0, 0, W, H);
@@ -138,35 +172,65 @@ export function UnearthReveal({
 
     rafId = requestAnimationFrame(frame);
 
-    return () => {
+    cleanupRef.current = () => {
       cancelAnimationFrame(rafId);
       clearTimeout(timerLit);
       clearTimeout(timerHaptic);
       clearTimeout(timerBody);
       wordTimers.forEach(clearTimeout);
     };
-  };
+  }, [words]);
+
+  useEffect(() => {
+    if (!autoPlay) return;
+
+    const timer = setTimeout(() => {
+      triggerReveal();
+    }, 120);
+
+    return () => {
+      clearTimeout(timer);
+      if (cleanupRef.current) {
+        cleanupRef.current();
+        cleanupRef.current = null;
+      }
+    };
+  }, [autoPlay, triggerReveal]);
 
   return (
-    <div ref={containerRef} className={`relative w-full overflow-hidden ${className}`}>
+    <div ref={containerRef} className={`relative w-full overflow-hidden rounded-[22px] ${className}`}>
       {/* Root Glow Panel */}
       <div
         className={`w-full bg-[#231A00] border-2 border-[#FFC857] rounded-[22px] p-6 transition-all duration-700 relative z-10 ${
           isLit ? "panel-lit" : ""
         }`}
       >
-        <div
-          className={`text-[11px] font-bold tracking-[0.14em] text-[#FFC857] uppercase mb-2 transition-opacity duration-500 ${
-            isLit ? "opacity-100" : "opacity-0"
-          }`}
-        >
-          {tag}
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <div
+            className={`text-[11px] font-bold tracking-[0.14em] text-[#FFC857] uppercase transition-opacity duration-500 ${
+              isLit ? "opacity-100" : "opacity-0"
+            }`}
+          >
+            {tag}
+          </div>
+
+          {revealed && (
+            <button
+              type="button"
+              onClick={triggerReveal}
+              aria-label="Replay root unearth animation"
+              className="text-[11px] font-semibold text-[#FFC857]/75 hover:text-[#FFC857] flex items-center gap-1 transition-colors"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Replay</span>
+            </button>
+          )}
         </div>
 
-        <h2 className="text-[22px] font-extrabold text-[#EAF1EC] leading-[1.18] tracking-tight mb-3">
+        <h2 className="font-editorial text-[23px] font-bold text-[#EAF1EC] leading-[1.2] tracking-tight mb-3">
           {words.map((w, idx) => (
             <span
-              key={idx}
+              key={`${idx}-${w}`}
               className={`unearth-word ${activeWords.includes(idx) ? "on" : ""}`}
             >
               {w}
@@ -175,12 +239,30 @@ export function UnearthReveal({
         </h2>
 
         <p
-          className={`text-[14px] leading-relaxed text-[#F3E7C4] transition-opacity duration-600 ${
+          className={`text-[14px] leading-relaxed text-[#F3E7C4] transition-opacity duration-500 ${
             showBody ? "opacity-100" : "opacity-0"
           }`}
         >
           {body}
         </p>
+
+        {citations && citations.length > 0 && showBody && (
+          <div className="flex flex-wrap items-center gap-1.5 mt-4 pt-3 border-t border-[#FFC857]/20 animate-fade-in">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#FFC857]/80 mr-1">
+              Cited evidence:
+            </span>
+            {citations.map((cit) => (
+              <button
+                key={cit.id}
+                type="button"
+                onClick={cit.onClick}
+                className="px-2 py-0.5 rounded-full bg-[#0E1411]/70 border border-[#FFC857]/40 hover:border-[#FFC857] text-[11px] font-bold text-[#FFC857] transition-colors"
+              >
+                {cit.label || cit.id}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Dispersing Soil Canvas */}

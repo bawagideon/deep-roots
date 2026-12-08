@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -19,6 +19,9 @@ import {
   AlertTriangle,
   Layers,
   GitFork,
+  Sparkles,
+  Search,
+  Send,
 } from "lucide-react";
 import { StoredRoot, RootsCard, Claim, Lens, GraphEdge } from "@/types/roots";
 import {
@@ -34,11 +37,16 @@ import {
 import { LENSES } from "@/lib/constants";
 import { PaywallModal } from "@/components/paywall/PaywallModal";
 import { VisualStage } from "@/components/visual/VisualStage";
-import { buildConstellationSpec, getCardVisualSpec } from "@/lib/visual/generator";
+import {
+  buildConstellationSpec,
+  buildFlowSpec,
+  getCardVisualSpec,
+} from "@/lib/visual/generator";
 import { VisualSpec } from "@/types/visual";
 import confetti from "canvas-confetti";
 import { UnearthReveal } from "@/components/motion/UnearthReveal";
 import { SeedArc } from "@/components/motion/SeedArc";
+import { FoilTiltCard } from "@/components/motion/FoilTiltCard";
 
 interface RabbitHoleLevel {
   rootId: string;
@@ -62,18 +70,27 @@ export default function RootCardPage() {
 
   const [selectedClaimSources, setSelectedClaimSources] = useState<Claim | null>(null);
   const [expandedClaims, setExpandedClaims] = useState<Record<string, boolean>>({});
+  const [highlightedClaimId, setHighlightedClaimId] = useState<string | null>(null);
+  const [evidenceFilter, setEvidenceFilter] = useState<
+    "all" | "supported" | "interpretation" | "open_question"
+  >("all");
+
   const [expandedComponentIdx, setExpandedComponentIdx] = useState<number | null>(0);
   const [activeLensFilter, setActiveLensFilter] = useState<Lens | "all">("all");
+  const [activeLayerFilter, setActiveLayerFilter] = useState<string | null>(null);
+  const [selectedConcept, setSelectedConcept] = useState<string | null>(null);
 
   const [rabbitHoleStack, setRabbitHoleStack] = useState<RabbitHoleLevel[]>([]);
   const [isDeepening, setIsDeepening] = useState(false);
   const [deepenError, setDeepenError] = useState<string | null>(null);
+  const [customQuestion, setCustomQuestion] = useState("");
   const [isRetryingSync, setIsRetryingSync] = useState(false);
 
   const [showShareModal, setShowShareModal] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [reportedClaims, setReportedClaims] = useState<Record<string, boolean>>({});
   const [showPaywallModal, setShowPaywallModal] = useState(false);
+  const [visualMode, setVisualMode] = useState<"constellation" | "flow">("constellation");
   const [visualSpec, setVisualSpec] = useState<VisualSpec | null>(null);
 
   const activeLevel =
@@ -104,6 +121,35 @@ export default function RootCardPage() {
     return () => window.removeEventListener("deeproots_storage_updated", load);
   }, [rootId]);
 
+  const runEvidenceVerification = useCallback(
+    async (targetRoot: StoredRoot) => {
+      if (verifyingRef.current || targetRoot.isSeeded) return;
+      verifyingRef.current = true;
+      setIsVerifyingSources(true);
+
+      try {
+        const res = await fetch("/api/evidence", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ claims: targetRoot.card.claims || [] }),
+        });
+        const data = await res.json();
+        if (data.claims) {
+          const updatedCard = { ...targetRoot.card, claims: data.claims };
+          const updatedRoot = { ...targetRoot, card: updatedCard };
+          setRoot(updatedRoot);
+          saveRoot(updatedRoot);
+        }
+      } catch {
+        // Leave existing state untouched if offline/unavailable
+      } finally {
+        verifyingRef.current = false;
+        setIsVerifyingSources(false);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     if (!root || root.isSeeded) return;
     const needsVerification = (root.card.claims || []).some(
@@ -111,35 +157,19 @@ export default function RootCardPage() {
     );
 
     if (needsVerification && !verifyingRef.current) {
-      verifyingRef.current = true;
-      setIsVerifyingSources(true);
-      fetch("/api/evidence", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ claims: root.card.claims || [] }),
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.claims) {
-            const updatedCard = { ...root.card, claims: data.claims };
-            const updatedRoot = { ...root, card: updatedCard };
-            setRoot(updatedRoot);
-            saveRoot(updatedRoot);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          verifyingRef.current = false;
-          setIsVerifyingSources(false);
-        });
+      runEvidenceVerification(root);
     }
-  }, [root]);
+  }, [root, runEvidenceVerification]);
 
   useEffect(() => {
     if (currentCard) {
-      setVisualSpec(buildConstellationSpec(currentCard));
+      const defaultSpec = buildConstellationSpec(currentCard);
+      setVisualSpec(defaultSpec);
       getCardVisualSpec(currentCard)
-        .then((s) => setVisualSpec(s))
+        .then((s) => {
+          setVisualSpec(s);
+          setVisualMode(s.archetype === "flow" ? "flow" : "constellation");
+        })
         .catch(() => {});
     }
   }, [currentCard]);
@@ -167,7 +197,12 @@ export default function RootCardPage() {
   }
 
   const card = currentCard;
-  const currentVisualSpec = visualSpec || buildConstellationSpec(card);
+  const currentVisualSpec =
+    visualMode === "flow"
+      ? buildFlowSpec(card)
+      : visualSpec?.archetype === "constellation"
+      ? visualSpec
+      : buildConstellationSpec(card);
   const claims = card.claims || [];
 
   const verifiedSourcesCount = claims.filter(
@@ -175,10 +210,16 @@ export default function RootCardPage() {
   ).length;
   const establishedCount = claims.filter((c) => c.status === "established").length;
   const interpretationCount = claims.filter((c) => c.status === "interpretation").length;
+  const openQuestionCount = claims.filter((c) => c.status === "open_question").length;
 
   const stats = getUserStats();
   const plan = stats.profile?.plan || "free";
   const maxAllowedDepth = plan === "pro" ? 5 : 3;
+  const activeDepth = activeLevel ? activeLevel.depth : root.depth;
+
+  const parentRootRecord = root.parentId
+    ? allRoots.find((r) => r.id === root.parentId)
+    : undefined;
 
   const handleToggleBookmark = (e?: React.MouseEvent<HTMLButtonElement>) => {
     if (isSaved) {
@@ -198,6 +239,39 @@ export default function RootCardPage() {
     setIsRetryingSync(true);
     await retryRootSync(root.id);
     setIsRetryingSync(false);
+  };
+
+  const handleSwitchArchetype = (mode: "constellation" | "flow") => {
+    setVisualMode(mode);
+    setVisualSpec(mode === "flow" ? buildFlowSpec(card) : buildConstellationSpec(card));
+  };
+
+  const scrollToElement = (id: string) => {
+    if (typeof document === "undefined") return;
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
+  const jumpToClaim = (claimId: string) => {
+    setEvidenceFilter("all");
+    setExpandedClaims((prev) => ({ ...prev, [claimId]: true }));
+    setHighlightedClaimId(claimId);
+    setTimeout(() => {
+      scrollToElement(`claim-${claimId}`);
+    }, 60);
+    setTimeout(() => {
+      setHighlightedClaimId((prev) => (prev === claimId ? null : prev));
+    }, 2300);
+  };
+
+  const handleJumpToBreakdown = (componentIdx: number) => {
+    setActiveLayerFilter(null);
+    setExpandedComponentIdx(componentIdx);
+    setTimeout(() => {
+      scrollToElement(`component-${componentIdx}`);
+    }, 60);
   };
 
   const handleDeepen = async (target: {
@@ -288,6 +362,9 @@ export default function RootCardPage() {
       ]);
       setExpandedComponentIdx(0);
       setActiveLensFilter("all");
+      setActiveLayerFilter(null);
+      setCustomQuestion("");
+      setSelectedConcept(null);
 
       try {
         confetti({ particleCount: 30, spread: 50, origin: { y: 0.8 } });
@@ -327,6 +404,31 @@ export default function RootCardPage() {
     });
     return refs;
   };
+
+  const handleExploreConcept = (conceptLabel: string) => {
+    const scanId = `scan-${Date.now()}`;
+    sessionStorage.setItem(
+      `deeproots_pending_${scanId}`,
+      JSON.stringify({
+        inputKind: "text",
+        inputText: `${conceptLabel} (in context of ${card.title})`,
+      })
+    );
+    router.push(`/scan/${scanId}`);
+  };
+
+  const filteredClaims = claims.filter((c) => {
+    if (evidenceFilter === "all") return true;
+    if (evidenceFilter === "supported") return c.evidenceStatus === "supported";
+    if (evidenceFilter === "interpretation") {
+      return c.status === "interpretation" || c.evidenceStatus === "insufficient";
+    }
+    return c.status === "open_question" || c.evidenceStatus === "contradicted";
+  });
+
+  const hasUnverifiedClaims =
+    !root.isSeeded &&
+    claims.some((c) => !c.sources || c.sources.length === 0);
 
   const renderSyncBadge = () => {
     if (activeLevel) {
@@ -382,7 +484,7 @@ export default function RootCardPage() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen px-6 pt-6 pb-32 bg-[#0E1411]">
+    <div className="flex flex-col min-h-screen px-6 pt-6 pb-28 bg-[#0E1411]">
       {/* Top Header Bar */}
       <div className="flex items-center justify-between mb-4">
         <button
@@ -425,30 +527,76 @@ export default function RootCardPage() {
         </div>
       </div>
 
-      {/* Rabbit Hole Interactive Breadcrumbs */}
-      {rabbitHoleStack.length > 0 && (
-        <div className="flex items-center gap-1.5 text-[13px] text-[#9AAAA0] mb-3 overflow-x-auto whitespace-nowrap py-1">
-          <button
-            onClick={() => setRabbitHoleStack([])}
-            className="hover:text-[#FFC857] transition-colors"
-          >
-            {root.title}
-          </button>
-          {rabbitHoleStack.map((lvl, idx) => (
-            <span key={lvl.rootId} className="flex items-center gap-1.5">
-              <span className="text-[#FFC857] font-bold">›</span>
-              <button
-                onClick={() => setRabbitHoleStack((prev) => prev.slice(0, idx + 1))}
-                className={
-                  idx === rabbitHoleStack.length - 1
-                    ? "text-[#EAF1EC] font-bold"
-                    : "hover:text-[#FFC857]"
-                }
-              >
-                {lvl.title}
-              </button>
+      {/* Parent Origin Pill (when viewing a saved child discovery directly) */}
+      {rabbitHoleStack.length === 0 && (parentRootRecord || root.parentTitle) && (
+        <div className="mb-3">
+          {parentRootRecord ? (
+            <Link
+              href={`/root/${parentRootRecord.id}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#151D18] border border-[#2A372F] hover:border-[#FFC857]/50 text-[12px] text-[#9AAAA0] hover:text-[#EAF1EC] transition-colors"
+            >
+              <GitFork className="w-3 h-3 text-[#FFC857] rotate-180" />
+              <span>Branched from</span>
+              <span className="font-bold text-[#EAF1EC] truncate max-w-[200px]">
+                {parentRootRecord.title}
+              </span>
+            </Link>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#151D18] border border-[#2A372F] text-[12px] text-[#9AAAA0]">
+              <GitFork className="w-3 h-3 text-[#FFC857] rotate-180" />
+              <span>Branched from {root.parentTitle}</span>
             </span>
-          ))}
+          )}
+        </div>
+      )}
+
+      {/* Rabbit Hole Interactive Breadcrumbs & Depth Bar */}
+      {(rabbitHoleStack.length > 0 || activeDepth > 0) && (
+        <div className="mb-3 space-y-2">
+          {rabbitHoleStack.length > 0 && (
+            <div className="flex items-center gap-1.5 text-[13px] text-[#9AAAA0] overflow-x-auto whitespace-nowrap py-0.5 scrollbar-none">
+              <button
+                onClick={() => setRabbitHoleStack([])}
+                className="hover:text-[#FFC857] transition-colors"
+              >
+                {root.title}
+              </button>
+              {rabbitHoleStack.map((lvl, idx) => (
+                <span key={lvl.rootId} className="flex items-center gap-1.5">
+                  <span className="text-[#FFC857] font-bold">›</span>
+                  <button
+                    onClick={() => setRabbitHoleStack((prev) => prev.slice(0, idx + 1))}
+                    className={
+                      idx === rabbitHoleStack.length - 1
+                        ? "text-[#EAF1EC] font-bold"
+                        : "hover:text-[#FFC857]"
+                    }
+                  >
+                    {lvl.title}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Segmented Depth Meter */}
+          <div className="flex items-center gap-1.5" aria-label={`Rabbit hole depth ${activeDepth} of ${maxAllowedDepth}`}>
+            {Array.from({ length: maxAllowedDepth }, (_, idx) => {
+              const step = idx + 1;
+              const filled = step <= activeDepth;
+              return (
+                <div
+                  key={step}
+                  className={`h-1 flex-1 rounded-full transition-colors ${
+                    filled ? "bg-[#FFC857]" : "bg-[#1D2822]"
+                  }`}
+                />
+              );
+            })}
+            <span className="text-[10px] font-bold text-[#9AAAA0] tabular-nums-strict ml-1">
+              D{activeDepth}/{maxAllowedDepth}
+            </span>
+          </div>
         </div>
       )}
 
@@ -457,6 +605,11 @@ export default function RootCardPage() {
         <VisualStage
           spec={currentVisualSpec}
           card={card}
+          selectedComponentIndex={expandedComponentIdx}
+          onSelectComponent={(idx) => setExpandedComponentIdx(idx)}
+          onJumpToBreakdown={handleJumpToBreakdown}
+          activeArchetype={visualMode}
+          onSwitchArchetype={handleSwitchArchetype}
           onDigDeeper={(componentName) =>
             handleDeepen({ kind: "component", componentName })
           }
@@ -464,8 +617,8 @@ export default function RootCardPage() {
       </div>
 
       {/* Title, One-Liner & Interactive Perspective Lenses */}
-      <div className="mb-6">
-        <h1 className="text-[30px] font-extrabold text-[#EAF1EC] tracking-tight leading-[1.12]">
+      <div className="mb-5">
+        <h1 className="font-editorial text-[31px] font-bold text-[#EAF1EC] tracking-tight leading-[1.1]">
           {card.title}
         </h1>
         <p className="text-[15px] text-[#9AAAA0] leading-snug mt-2">
@@ -473,21 +626,29 @@ export default function RootCardPage() {
         </p>
 
         {/* Honest Evidence Sourcing Counter */}
-        <div className="mt-3 text-[12px] font-medium flex items-center gap-2">
+        <div className="mt-3 text-[12px] font-medium flex items-center justify-between gap-2">
           {verifiedSourcesCount > 0 ? (
-            <span className="text-[#9BE564] flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => scrollToElement("section-evidence")}
+              className="text-[#9BE564] flex items-center gap-1.5 hover:underline"
+            >
               <Check className="w-3.5 h-3.5 stroke-[3]" />
               {verifiedSourcesCount} of {claims.length} claims backed by external sources
-            </span>
+            </button>
           ) : isVerifyingSources ? (
             <span className="text-[#FFC857] animate-pulse">
               Checking external references ({establishedCount} factual claims)...
             </span>
           ) : (
-            <span className="text-[#9AAAA0] flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => scrollToElement("section-evidence")}
+              className="text-[#9AAAA0] hover:text-[#EAF1EC] flex items-center gap-1"
+            >
               <Info className="w-3.5 h-3.5" />
               {establishedCount} established claims, {interpretationCount} interpretations
-            </span>
+            </button>
           )}
         </div>
 
@@ -545,11 +706,52 @@ export default function RootCardPage() {
             )}
           </div>
         )}
+
+        {/* Section Quick-Jump Index Strip */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pt-3 mt-3 border-t border-[#1D2822] scrollbar-none whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => scrollToElement("section-root")}
+            className="px-2.5 py-1 rounded-lg bg-[#151D18] hover:bg-[#1D2822] text-[11px] font-semibold text-[#9AAAA0] hover:text-[#FFC857] transition-colors"
+          >
+            The Root
+          </button>
+          {(card.layers || []).length > 0 && (
+            <button
+              type="button"
+              onClick={() => scrollToElement("section-layers")}
+              className="px-2.5 py-1 rounded-lg bg-[#151D18] hover:bg-[#1D2822] text-[11px] font-semibold text-[#9AAAA0] hover:text-[#FFC857] transition-colors"
+            >
+              Layers ({card.layers.length})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => scrollToElement("section-parts")}
+            className="px-2.5 py-1 rounded-lg bg-[#151D18] hover:bg-[#1D2822] text-[11px] font-semibold text-[#9AAAA0] hover:text-[#FFC857] transition-colors"
+          >
+            Parts ({(card.components || []).length})
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToElement("section-deepen")}
+            className="px-2.5 py-1 rounded-lg bg-[#151D18] hover:bg-[#1D2822] text-[11px] font-semibold text-[#9AAAA0] hover:text-[#FFC857] transition-colors"
+          >
+            Rabbit holes
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToElement("section-evidence")}
+            className="px-2.5 py-1 rounded-lg bg-[#151D18] hover:bg-[#1D2822] text-[11px] font-semibold text-[#9AAAA0] hover:text-[#FFC857] transition-colors"
+          >
+            Evidence ({claims.length})
+          </button>
+        </div>
       </div>
 
       {/* Deepen Error Alert (Honest failure handling) */}
       {deepenError && (
-        <div className="mb-6 p-4 rounded-card bg-red-950/40 border border-red-500/40 text-red-200 text-[13px] flex items-start justify-between gap-3">
+        <div className="mb-6 p-4 rounded-card bg-red-950/40 border border-red-500/40 text-red-200 text-[13px] flex items-start justify-between gap-3 animate-fade-in">
           <div>
             <p className="font-bold text-[#EAF1EC] mb-0.5">Could not open rabbit hole</p>
             <p className="opacity-90">{deepenError}</p>
@@ -563,54 +765,102 @@ export default function RootCardPage() {
         </div>
       )}
 
-      {/* THE ROOT Panel with Signature Unearth Reveal */}
-      <UnearthReveal
-        headline={card.root.headline}
-        body={card.root.body}
-        tag={card.root.lens ? `THE ROOT · ${LENSES[card.root.lens]?.label || ""}` : "THE ROOT"}
-        className="mb-8"
-      />
+      {/* THE ROOT Panel with Signature Unearth Reveal & Citations */}
+      <div id="section-root" className="mb-8">
+        <UnearthReveal
+          headline={card.root.headline}
+          body={card.root.body}
+          tag={card.root.lens ? `THE ROOT · ${LENSES[card.root.lens]?.label || ""}` : "THE ROOT"}
+          citations={(card.root.claimIds || []).map((cid) => ({
+            id: cid,
+            label: `Claim ${cid}`,
+            onClick: () => jumpToClaim(cid),
+          }))}
+        />
+      </div>
 
-      {/* Hidden Systemic Layers */}
+      {/* Interactive Systemic Layers */}
       {(card.layers || []).length > 0 && (
-        <div className="mb-8">
-          <div className="flex items-center gap-2 mb-3">
-            <Layers className="w-4 h-4 text-[#FFC857]" />
-            <h2 className="text-[20px] font-bold text-[#EAF1EC] tracking-tight">
-              Hidden layers & systems
-            </h2>
+        <div id="section-layers" className="mb-8">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-[#FFC857]" />
+              <h2 className="text-[20px] font-bold text-[#EAF1EC] tracking-tight">
+                Hidden layers & systems
+              </h2>
+            </div>
+            <span className="text-[11px] text-[#9AAAA0]">Tap layer to filter parts</span>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5">
             {card.layers.map((layer, idx) => {
               const lensInfo = layer.lens ? LENSES[layer.lens] : undefined;
+              const isLayerActive = activeLayerFilter === layer.name;
               const isDimmed =
-                activeLensFilter !== "all" && layer.lens && layer.lens !== activeLensFilter;
+                (activeLensFilter !== "all" && layer.lens && layer.lens !== activeLensFilter) ||
+                (activeLayerFilter !== null && !isLayerActive);
+              const linkedPartsCount = (card.components || []).filter(
+                (c) => c.layer === layer.name
+              ).length;
 
               return (
                 <div
                   key={idx}
-                  className={`p-4 bg-[#151D18] border border-[#2A372F] rounded-[18px] transition-opacity ${
-                    isDimmed ? "opacity-45" : "opacity-100"
-                  }`}
+                  className={`p-4 bg-[#151D18] border rounded-[18px] transition-all ${
+                    isLayerActive
+                      ? "border-[#FFC857] bg-[#1A241E]"
+                      : "border-[#2A372F] hover:border-[#3B4C42]"
+                  } ${isDimmed ? "opacity-45" : "opacity-100"}`}
                 >
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <h3 className="text-[15px] font-bold text-[#EAF1EC]">{layer.name}</h3>
-                    {lensInfo && (
-                      <span
-                        className="text-[11px] font-bold px-2 py-0.5 rounded-md"
-                        style={{
-                          color: lensInfo.color,
-                          backgroundColor: `${lensInfo.color}18`,
-                        }}
-                      >
-                        {lensInfo.label}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[13px] text-[#9AAAA0] leading-relaxed">
-                    {layer.summary}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveLayerFilter((prev) => (prev === layer.name ? null : layer.name))
+                    }
+                    className="w-full text-left"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <h3 className="text-[15px] font-bold text-[#EAF1EC]">
+                        {layer.name}
+                      </h3>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        {linkedPartsCount > 0 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#1D2822] text-[#9AAAA0]">
+                            {linkedPartsCount} {linkedPartsCount === 1 ? "part" : "parts"}
+                          </span>
+                        )}
+                        {lensInfo && (
+                          <span
+                            className="text-[11px] font-bold px-2 py-0.5 rounded-md"
+                            style={{
+                              color: lensInfo.color,
+                              backgroundColor: `${lensInfo.color}18`,
+                            }}
+                          >
+                            {lensInfo.label}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[13px] text-[#9AAAA0] leading-relaxed">
+                      {layer.summary}
+                    </p>
+                  </button>
+
+                  {layer.claimIds && layer.claimIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2.5 pt-2 border-t border-[#2A372F]/60">
+                      {layer.claimIds.map((cid) => (
+                        <button
+                          key={cid}
+                          type="button"
+                          onClick={() => jumpToClaim(cid)}
+                          className="px-2 py-0.5 rounded-full bg-[#0E1411] border border-[#2A372F] hover:border-[#FFC857]/60 text-[10px] font-bold text-[#9AAAA0] hover:text-[#FFC857] transition-colors"
+                        >
+                          Source claim {cid} →
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -619,28 +869,43 @@ export default function RootCardPage() {
       )}
 
       {/* Interactive Unfolding Components Breakdown */}
-      <div className="mb-8">
+      <div id="section-parts" className="mb-8">
         <div className="flex items-baseline justify-between mb-3">
           <h2 className="text-[20px] font-bold text-[#EAF1EC] tracking-tight">
             What it is made of
           </h2>
-          <span className="text-[12px] text-[#9AAAA0]">Tap a part to inspect</span>
+          {activeLayerFilter ? (
+            <button
+              type="button"
+              onClick={() => setActiveLayerFilter(null)}
+              className="text-[11px] font-bold text-[#FFC857] hover:underline flex items-center gap-1"
+            >
+              <span>Layer: {activeLayerFilter}</span>
+              <X className="w-3 h-3" />
+            </button>
+          ) : (
+            <span className="text-[12px] text-[#9AAAA0]">Tap a part to inspect</span>
+          )}
         </div>
 
         <div className="flex flex-col gap-3">
           {(card.components || []).map((comp, idx) => {
             const lensInfo = comp.lens ? LENSES[comp.lens] : undefined;
             const isExpanded = expandedComponentIdx === idx;
-            const isDimmed =
+            const failsLens =
               activeLensFilter !== "all" && comp.lens && comp.lens !== activeLensFilter;
+            const failsLayer =
+              activeLayerFilter !== null && comp.layer !== activeLayerFilter;
+            const isDimmed = failsLens || failsLayer;
             const compClaims = claims.filter((c) => comp.claimIds?.includes(c.id));
 
             return (
               <div
                 key={idx}
+                id={`component-${idx}`}
                 className={`p-4 bg-[#151D18] border rounded-card transition-all ${
                   isExpanded ? "border-[#FFC857]/60" : "border-[#2A372F] hover:border-[#3B4C42]"
-                } ${isDimmed ? "opacity-45" : "opacity-100"}`}
+                } ${isDimmed ? "opacity-35" : "opacity-100"}`}
               >
                 <button
                   type="button"
@@ -687,9 +952,17 @@ export default function RootCardPage() {
                 {isExpanded && (
                   <div className="mt-3 pt-3 border-t border-[#2A372F]/80 animate-fade-in space-y-3">
                     {comp.layer && (
-                      <span className="inline-block text-[11px] font-semibold text-[#9AAAA0] uppercase tracking-wider">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActiveLayerFilter((prev) =>
+                            prev === comp.layer ? null : comp.layer || null
+                          )
+                        }
+                        className="inline-block text-[11px] font-semibold text-[#9AAAA0] hover:text-[#FFC857] uppercase tracking-wider transition-colors"
+                      >
                         System Layer: {comp.layer}
-                      </span>
+                      </button>
                     )}
 
                     <p className="text-[14px] text-[#EAF1EC] leading-relaxed">
@@ -697,14 +970,23 @@ export default function RootCardPage() {
                     </p>
 
                     {compClaims.length > 0 && (
-                      <div className="bg-[#0E1411] border border-[#2A372F] rounded-[12px] p-3 space-y-1.5">
+                      <div className="bg-[#0E1411] border border-[#2A372F] rounded-[12px] p-3 space-y-2">
                         <span className="text-[10px] font-bold text-[#9AAAA0] uppercase tracking-wider block">
-                          Backed claim
+                          Backed claims
                         </span>
                         {compClaims.map((cc) => (
-                          <p key={cc.id} className="text-[12px] text-[#C4D1C9] leading-snug">
-                            &ldquo;{cc.text}&rdquo;
-                          </p>
+                          <div key={cc.id} className="space-y-1">
+                            <p className="text-[12px] text-[#C4D1C9] leading-snug">
+                              &ldquo;{cc.text}&rdquo;
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => jumpToClaim(cc.id)}
+                              className="text-[10px] font-bold text-[#FFC857] hover:underline"
+                            >
+                              Inspect in Evidence Ledger ({cc.id}) →
+                            </button>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -741,14 +1023,14 @@ export default function RootCardPage() {
         </div>
       </div>
 
-      {/* Rabbit Hole Next Questions */}
-      {(card.nextQuestions || []).length > 0 && (
-        <div className="mb-8">
-          <h2 className="text-[20px] font-bold text-[#EAF1EC] tracking-tight mb-3">
-            Choose your next rabbit hole
-          </h2>
+      {/* Rabbit Hole Next Questions + Custom Follow-up */}
+      <div id="section-deepen" className="mb-8">
+        <h2 className="text-[20px] font-bold text-[#EAF1EC] tracking-tight mb-3">
+          Choose your next rabbit hole
+        </h2>
 
-          <div className="flex flex-col gap-2.5">
+        {(card.nextQuestions || []).length > 0 && (
+          <div className="flex flex-col gap-2.5 mb-3">
             {card.nextQuestions.map((q, idx) => (
               <button
                 key={idx}
@@ -781,154 +1063,284 @@ export default function RootCardPage() {
               </button>
             ))}
           </div>
-        </div>
-      )}
+        )}
+
+        {/* Custom Follow-up Question Input */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!customQuestion.trim() || isDeepening) return;
+            handleDeepen({
+              kind: "question",
+              questionText: customQuestion.trim(),
+              questionKind: "deepen",
+            });
+          }}
+          className="p-2.5 bg-[#151D18] border border-[#2A372F] focus-within:border-[#FFC857]/70 rounded-[18px] flex items-center gap-2 transition-colors"
+        >
+          <input
+            type="text"
+            value={customQuestion}
+            onChange={(e) => setCustomQuestion(e.target.value)}
+            disabled={isDeepening}
+            placeholder="Ask your own follow-up question about this..."
+            aria-label="Ask your own follow-up question about this"
+            className="flex-1 bg-transparent px-2 text-[13px] text-[#EAF1EC] placeholder-[#6D7D74] outline-none"
+          />
+          <button
+            type="submit"
+            disabled={!customQuestion.trim() || isDeepening}
+            className="h-9 px-3.5 rounded-[12px] bg-[#FFC857] hover:bg-[#E5B040] disabled:opacity-40 text-[#0E1411] font-bold text-[12px] flex items-center gap-1.5 flex-shrink-0 transition-all"
+          >
+            {isDeepening ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <>
+                <span>Dig deeper</span>
+                <Send className="w-3 h-3" />
+              </>
+            )}
+          </button>
+        </form>
+      </div>
 
       {/* Evidence Ledger Section */}
-      <div className="mb-8">
-        <div className="flex items-baseline justify-between mb-3">
-          <h2 className="text-[20px] font-bold text-[#EAF1EC] tracking-tight">
-            Evidence
-          </h2>
-          <span className="text-[12px] text-[#9AAAA0]">
-            Claims & Verifications
-          </span>
+      <div id="section-evidence" className="mb-8">
+        <div className="flex items-center justify-between mb-3 gap-2">
+          <div>
+            <h2 className="text-[20px] font-bold text-[#EAF1EC] tracking-tight">
+              Evidence
+            </h2>
+            <span className="text-[12px] text-[#9AAAA0]">
+              Claims & Verifications
+            </span>
+          </div>
+
+          {hasUnverifiedClaims && (
+            <button
+              type="button"
+              disabled={isVerifyingSources}
+              onClick={() => root && runEvidenceVerification(root)}
+              className="px-3 py-1.5 rounded-full bg-[#1D2822] hover:bg-[#2A372F] border border-[#2A372F] hover:border-[#FFC857]/50 text-[11px] font-bold text-[#FFC857] flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+            >
+              {isVerifyingSources ? (
+                <>
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Checking...</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Verify sources</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
-        <div className="flex flex-col gap-3">
-          {claims.map((claim) => {
-            const isClaimOpen = Boolean(expandedClaims[claim.id]);
-            const refs = getClaimReferences(claim.id);
-
-            return (
-              <div
-                key={claim.id}
-                className="p-4 bg-[#151D18] border border-[#2A372F] rounded-card"
+        {/* Evidence Filter Chips */}
+        {claims.length > 1 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-3 scrollbar-none whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => setEvidenceFilter("all")}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                evidenceFilter === "all"
+                  ? "bg-[#1D2822] border-[#FFC857] text-[#EAF1EC]"
+                  : "bg-[#151D18] border-[#2A372F] text-[#9AAAA0]"
+              }`}
+            >
+              All ({claims.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setEvidenceFilter("supported")}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                evidenceFilter === "supported"
+                  ? "bg-[#1B291B] border-[#9BE564] text-[#9BE564]"
+                  : "bg-[#151D18] border-[#2A372F] text-[#9AAAA0]"
+              }`}
+            >
+              Supported ({verifiedSourcesCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setEvidenceFilter("interpretation")}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                evidenceFilter === "interpretation"
+                  ? "bg-[#2A1D17] border-[#FF9B7A] text-[#FF9B7A]"
+                  : "bg-[#151D18] border-[#2A372F] text-[#9AAAA0]"
+              }`}
+            >
+              Interpretations ({interpretationCount})
+            </button>
+            {openQuestionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setEvidenceFilter("open_question")}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                  evidenceFilter === "open_question"
+                    ? "bg-[#241A2E] border-[#D4A5FF] text-[#D4A5FF]"
+                    : "bg-[#151D18] border-[#2A372F] text-[#9AAAA0]"
+                }`}
               >
-                <p className="text-[14px] text-[#EAF1EC] leading-snug mb-2 font-medium">
-                  &ldquo;{claim.text}&rdquo;
-                </p>
+                Open ({openQuestionCount})
+              </button>
+            )}
+          </div>
+        )}
 
-                {refs.length > 0 && (
-                  <p className="text-[11px] text-[#9AAAA0] mb-3">
-                    Referenced by: {refs.join(" · ")}
+        <div className="flex flex-col gap-3">
+          {filteredClaims.length === 0 ? (
+            <div className="p-4 bg-[#151D18] border border-[#2A372F] rounded-card text-[13px] text-[#9AAAA0] flex items-center justify-between">
+              <span>No claims in this category.</span>
+              <button
+                type="button"
+                onClick={() => setEvidenceFilter("all")}
+                className="text-[#FFC857] font-bold text-[12px]"
+              >
+                Show all
+              </button>
+            </div>
+          ) : (
+            filteredClaims.map((claim) => {
+              const isClaimOpen = Boolean(expandedClaims[claim.id]);
+              const isHighlighted = highlightedClaimId === claim.id;
+              const refs = getClaimReferences(claim.id);
+
+              return (
+                <div
+                  key={claim.id}
+                  id={`claim-${claim.id}`}
+                  className={`p-4 bg-[#151D18] border border-[#2A372F] rounded-card transition-all ${
+                    isHighlighted ? "claim-highlight-ring" : ""
+                  }`}
+                >
+                  <p className="text-[14px] text-[#EAF1EC] leading-snug mb-2 font-medium">
+                    &ldquo;{claim.text}&rdquo;
                   </p>
-                )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {claim.evidenceStatus === "supported" ? (
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#9BE564]/15 text-[#9BE564] border border-[#9BE564]/30">
-                      Established · Supported by source
-                    </span>
-                  ) : claim.evidenceStatus === "contradicted" ? (
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-red-950/40 text-red-400 border border-red-500/30">
-                      Contradicted by source
-                    </span>
-                  ) : claim.evidenceStatus === "insufficient" ? (
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#FF9B7A]/15 text-[#FF9B7A] border border-[#FF9B7A]/30">
-                      Related source · Insufficient proof
-                    </span>
-                  ) : claim.status === "established" ? (
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#5FE0E8]/15 text-[#5FE0E8] border border-[#5FE0E8]/30">
-                      Established · Unverified
-                    </span>
-                  ) : claim.status === "interpretation" ? (
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#FF9B7A]/15 text-[#FF9B7A] border border-[#FF9B7A]/30">
-                      Interpretation: widely told
-                    </span>
-                  ) : (
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#D4A5FF]/15 text-[#D4A5FF] border border-[#D4A5FF]/30">
-                      Open question
-                    </span>
+                  {refs.length > 0 && (
+                    <p className="text-[11px] text-[#9AAAA0] mb-3">
+                      Referenced by: {refs.join(" · ")}
+                    </p>
                   )}
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedClaims((prev) => ({
-                          ...prev,
-                          [claim.id]: !isClaimOpen,
-                        }))
-                      }
-                      className="px-3 py-1 rounded-full bg-[#1D2822] hover:bg-[#2A372F] text-[12px] font-bold text-[#EAF1EC] border border-[#2A372F] transition-colors"
-                    >
-                      {isClaimOpen
-                        ? "Hide details"
-                        : claim.sources && claim.sources.length > 0
-                        ? `Sources (${claim.sources.length})`
-                        : "Inspect evidence"}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Expandable Claim Source & Limitation Drawer */}
-                {isClaimOpen && (
-                  <div className="mt-3 pt-3 border-t border-[#2A372F] space-y-2.5 animate-fade-in">
-                    {claim.sources && claim.sources.length > 0 ? (
-                      claim.sources.map((src, sIdx) => (
-                        <div
-                          key={sIdx}
-                          className="p-3 bg-[#0E1411] border border-[#2A372F] rounded-[12px] space-y-1.5"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="text-[13px] font-semibold text-[#EAF1EC]">
-                              {src.title}
-                            </span>
-                            {src.url && (
-                              <a
-                                href={src.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-[#FFC857] hover:underline text-[11px] font-bold flex items-center gap-1 flex-shrink-0"
-                              >
-                                Open
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
-                          </div>
-                          {src.excerpt && (
-                            <p className="text-[12px] text-[#C4D1C9] italic border-l-2 border-[#9BE564] pl-2.5">
-                              &ldquo;{src.excerpt}&rdquo;
-                            </p>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setSelectedClaimSources(claim)}
-                            className="text-[11px] font-semibold text-[#9AAAA0] hover:text-[#FFC857]"
-                          >
-                            View full citation record →
-                          </button>
-                        </div>
-                      ))
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {claim.evidenceStatus === "supported" ? (
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#9BE564]/15 text-[#9BE564] border border-[#9BE564]/30">
+                        Established · Supported by source
+                      </span>
+                    ) : claim.evidenceStatus === "contradicted" ? (
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-red-950/40 text-red-400 border border-red-500/30">
+                        Contradicted by source
+                      </span>
+                    ) : claim.evidenceStatus === "insufficient" ? (
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#FF9B7A]/15 text-[#FF9B7A] border border-[#FF9B7A]/30">
+                        Related source · Insufficient proof
+                      </span>
+                    ) : claim.status === "established" ? (
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#5FE0E8]/15 text-[#5FE0E8] border border-[#5FE0E8]/30">
+                        Established · Unverified
+                      </span>
+                    ) : claim.status === "interpretation" ? (
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#FF9B7A]/15 text-[#FF9B7A] border border-[#FF9B7A]/30">
+                        Interpretation: widely told
+                      </span>
                     ) : (
-                      <p className="text-[12px] text-[#9AAAA0] leading-relaxed">
-                        {claim.status === "open_question"
-                          ? "This point remains an open historical or scientific question."
-                          : "No external reference snippet has been attached to this claim yet."}
-                      </p>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#D4A5FF]/15 text-[#D4A5FF] border border-[#D4A5FF]/30">
+                        Open question
+                      </span>
                     )}
 
-                    <div className="flex justify-end">
-                      {reportedClaims[claim.id] ? (
-                        <span className="text-[11px] text-[#9BE564] font-semibold">
-                          Flagged for verification review ✓
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleReportMistake(claim.id, claim.text)}
-                          className="text-[11px] text-[#9AAAA0] hover:text-[#FFC857] transition-colors"
-                        >
-                          Report an inaccuracy
-                        </button>
-                      )}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedClaims((prev) => ({
+                            ...prev,
+                            [claim.id]: !isClaimOpen,
+                          }))
+                        }
+                        className="px-3 py-1 rounded-full bg-[#1D2822] hover:bg-[#2A372F] text-[12px] font-bold text-[#EAF1EC] border border-[#2A372F] transition-colors"
+                      >
+                        {isClaimOpen
+                          ? "Hide details"
+                          : claim.sources && claim.sources.length > 0
+                          ? `Sources (${claim.sources.length})`
+                          : "Inspect evidence"}
+                      </button>
                     </div>
                   </div>
-                )}
-              </div>
-            );
-          })}
+
+                  {/* Expandable Claim Source & Limitation Drawer */}
+                  {isClaimOpen && (
+                    <div className="mt-3 pt-3 border-t border-[#2A372F] space-y-2.5 animate-fade-in">
+                      {claim.sources && claim.sources.length > 0 ? (
+                        claim.sources.map((src, sIdx) => (
+                          <div
+                            key={sIdx}
+                            className="p-3 bg-[#0E1411] border border-[#2A372F] rounded-[12px] space-y-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-[13px] font-semibold text-[#EAF1EC]">
+                                {src.title}
+                              </span>
+                              {src.url && (
+                                <a
+                                  href={src.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[#FFC857] hover:underline text-[11px] font-bold flex items-center gap-1 flex-shrink-0"
+                                >
+                                  Open
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                            {src.excerpt && (
+                              <p className="text-[12px] text-[#C4D1C9] italic border-l-2 border-[#9BE564] pl-2.5">
+                                &ldquo;{src.excerpt}&rdquo;
+                              </p>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedClaimSources(claim)}
+                              className="text-[11px] font-semibold text-[#9AAAA0] hover:text-[#FFC857]"
+                            >
+                              View full citation record →
+                            </button>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-[12px] text-[#9AAAA0] leading-relaxed">
+                          {claim.status === "open_question"
+                            ? "This point remains an open historical or scientific question."
+                            : "No external reference snippet has been attached to this claim yet."}
+                        </p>
+                      )}
+
+                      <div className="flex justify-end">
+                        {reportedClaims[claim.id] ? (
+                          <span className="text-[11px] text-[#9BE564] font-semibold">
+                            Flagged for verification review ✓
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleReportMistake(claim.id, claim.text)}
+                            className="text-[11px] text-[#9AAAA0] hover:text-[#FFC857] transition-colors"
+                          >
+                            Report an inaccuracy
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
 
@@ -978,32 +1390,71 @@ export default function RootCardPage() {
         </div>
       )}
 
-      {/* Connected Concepts */}
+      {/* Actionable Concept Anchors */}
       <div className="mb-6">
-        <h2 className="text-[16px] font-bold text-[#EAF1EC] tracking-tight mb-2.5">
-          Concept anchors
-        </h2>
-        <div className="flex flex-wrap gap-2">
-          {(card.concepts || []).map((con, idx) => (
-            <Link
-              key={idx}
-              href={`/tree?node=${encodeURIComponent(currentActiveRootId)}`}
-              className="px-3 py-1.5 rounded-full bg-[#151D18] border border-[#2A372F] text-[13px] font-medium text-[#EAF1EC] hover:border-[#FFC857]/50 flex items-center gap-2 transition-colors"
-            >
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{
-                  backgroundColor: con.lens ? LENSES[con.lens]?.color : "#FFC857",
-                }}
-              />
-              <span>{con.label}</span>
-            </Link>
-          ))}
+        <div className="flex items-baseline justify-between mb-2.5">
+          <h2 className="text-[16px] font-bold text-[#EAF1EC] tracking-tight">
+            Concept anchors
+          </h2>
+          <span className="text-[11px] text-[#9AAAA0]">Tap to scan or search Tree</span>
         </div>
+
+        <div className="flex flex-wrap gap-2">
+          {(card.concepts || []).map((con, idx) => {
+            const isSelected = selectedConcept === con.label;
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={() =>
+                  setSelectedConcept((prev) => (prev === con.label ? null : con.label))
+                }
+                className={`px-3 py-1.5 rounded-full border text-[13px] font-medium flex items-center gap-2 transition-colors ${
+                  isSelected
+                    ? "bg-[#231A00] border-[#FFC857] text-[#EAF1EC]"
+                    : "bg-[#151D18] border-[#2A372F] text-[#EAF1EC] hover:border-[#FFC857]/50"
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{
+                    backgroundColor: con.lens ? LENSES[con.lens]?.color : "#FFC857",
+                  }}
+                />
+                <span>{con.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {selectedConcept && (
+          <div className="mt-3 p-3.5 rounded-[16px] bg-[#151D18] border border-[#FFC857]/40 flex flex-wrap items-center justify-between gap-2 animate-fade-in">
+            <div className="text-[12px] text-[#9AAAA0]">
+              Anchor: <span className="font-bold text-[#EAF1EC]">{selectedConcept}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleExploreConcept(selectedConcept)}
+                className="px-3 py-1.5 rounded-[10px] bg-[#FFC857] hover:bg-[#E5B040] text-[#0E1411] text-[11px] font-bold flex items-center gap-1"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>Explore concept</span>
+              </button>
+              <Link
+                href={`/tree?q=${encodeURIComponent(selectedConcept)}`}
+                className="px-3 py-1.5 rounded-[10px] bg-[#1D2822] hover:bg-[#2A372F] border border-[#2A372F] text-[#EAF1EC] text-[11px] font-semibold flex items-center gap-1"
+              >
+                <Search className="w-3 h-3" />
+                <span>Find in Tree</span>
+              </Link>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Sticky Bottom Actions */}
-      <div className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] p-4 bg-[#0E1411]/90 backdrop-blur-md border-t border-[#2A372F] flex items-center gap-3 z-30">
+      {/* Sticky Bottom Actions (Unobstructed because BottomTabBar hides on /root/*) */}
+      <div className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] p-4 bg-[#0E1411]/95 backdrop-blur-md border-t border-[#2A372F] flex items-center gap-3 z-30">
         <button
           onClick={() => setShowShareModal(true)}
           className="flex-1 h-14 bg-[#151D18] hover:bg-[#1D2822] text-[#EAF1EC] font-bold text-[15px] rounded-btn border border-[#2A372F] flex items-center justify-center gap-2 transition-all"
@@ -1113,88 +1564,77 @@ export default function RootCardPage() {
         </div>
       )}
 
-      {/* Share Snapshot Modal */}
+      {/* Share Snapshot Modal with Signature 3D Foil Card */}
       {showShareModal && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#0E1411] border border-[#2A372F] rounded-[24px] p-6 shadow-2xl relative flex flex-col justify-between">
+        <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-sm bg-[#0E1411] border border-[#2A372F] rounded-[24px] p-6 shadow-2xl relative flex flex-col justify-between animate-slideUp">
             <button
               onClick={() => setShowShareModal(false)}
-              className="absolute top-4 right-4 w-8 h-8 rounded-full bg-[#151D18] border border-[#2A372F] flex items-center justify-center text-[#9AAAA0]"
+              aria-label="Close share modal"
+              className="absolute top-4 right-4 w-8 h-8 rounded-full bg-[#151D18] border border-[#2A372F] flex items-center justify-center text-[#9AAAA0] hover:text-[#EAF1EC]"
             >
               <X className="w-4 h-4" />
             </button>
 
-            <div className="bg-[#151D18] border border-[#2A372F] rounded-[20px] p-5 my-3 shadow-inner">
-              <div className="flex items-center justify-between mb-4">
-                <span className="text-[14px] font-bold text-[#EAF1EC] flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#FFC857]" />
-                  Deep Roots
-                </span>
-                <span className="text-[11px] text-[#9AAAA0] font-semibold uppercase">
-                  Discovery Card
-                </span>
-              </div>
-
-              <h2 className="text-[22px] font-extrabold text-[#EAF1EC] tracking-tight mb-3">
-                {card.title}
-              </h2>
-
-              <div className="bg-[#231A00] border border-[#FFC857]/60 rounded-[14px] p-3.5 mb-4">
-                <span className="text-[10px] font-bold text-[#FFC857] uppercase block mb-1">
-                  The Root
-                </span>
-                <p className="text-[13px] font-semibold text-[#EAF1EC] leading-snug">
-                  {card.root.headline}
-                </p>
-              </div>
-
-              <div className="space-y-2 mb-4">
-                {(card.components || []).slice(0, 3).map((comp, idx) => (
-                  <div key={idx} className="text-[12px] text-[#9AAAA0] flex items-baseline gap-2">
-                    <span
-                      className="w-2 h-2 rounded-full flex-shrink-0"
-                      style={{
-                        backgroundColor: comp.lens ? LENSES[comp.lens]?.color : "#5FE0E8",
-                      }}
-                    />
-                    <span className="text-[#EAF1EC] font-bold">{comp.name}:</span>
-                    <span className="truncate">{comp.hiddenFact}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1.5 pt-3 border-t border-[#2A372F]">
-                {(card.lenses || []).map((l) => (
-                  <div
-                    key={l}
-                    className="h-1.5 flex-1 rounded-full"
-                    style={{ backgroundColor: LENSES[l]?.color || "#FFC857" }}
-                  />
-                ))}
-              </div>
+            <div className="text-center mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#FFC857]">
+                Discovery Snapshot
+              </span>
             </div>
 
-            <p className="text-[11px] text-[#9AAAA0] text-center mb-3">
+            <div className="my-2 flex justify-center">
+              <FoilTiltCard
+                title={card.title}
+                rootHeadline={card.root.headline}
+                lenses={card.lenses}
+                showSweepButton={true}
+              />
+            </div>
+
+            <p className="text-[11px] text-[#9AAAA0] text-center my-3">
               Public snapshot only. Private photos, scan metadata, and notes are never shared.
             </p>
 
-            <div className="flex flex-col gap-2.5">
-              <button
-                onClick={() => {
-                  if (typeof window !== "undefined") {
-                    const sharePath = root.isSeeded
-                      ? `${window.location.origin}/r/${root.id}`
-                      : `${window.location.origin}/root/${currentActiveRootId}`;
-                    navigator.clipboard.writeText(sharePath);
-                    setCopiedLink(true);
-                    setTimeout(() => setCopiedLink(false), 2000);
-                  }
-                }}
-                className="w-full h-12 bg-[#FFC857] text-[#0E1411] font-bold rounded-btn text-[14px] flex items-center justify-center gap-2 transition-all"
-              >
-                {copiedLink ? <Check className="w-4 h-4 stroke-[3]" /> : <Share2 className="w-4 h-4" />}
-                <span>{copiedLink ? "Snapshot Link Copied!" : "Copy Link"}</span>
-              </button>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    if (typeof window !== "undefined") {
+                      const sharePath = root.isSeeded
+                        ? `${window.location.origin}/r/${root.id}`
+                        : `${window.location.origin}/root/${currentActiveRootId}`;
+                      navigator.clipboard?.writeText(sharePath);
+                      setCopiedLink(true);
+                      setTimeout(() => setCopiedLink(false), 2000);
+                    }
+                  }}
+                  className="flex-1 h-12 bg-[#FFC857] hover:bg-[#E5B040] text-[#0E1411] font-bold rounded-btn text-[14px] flex items-center justify-center gap-2 transition-all"
+                >
+                  {copiedLink ? <Check className="w-4 h-4 stroke-[3]" /> : <Share2 className="w-4 h-4" />}
+                  <span>{copiedLink ? "Snapshot Link Copied!" : "Copy Link"}</span>
+                </button>
+
+                {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const shareUrl = root.isSeeded
+                        ? `${window.location.origin}/r/${root.id}`
+                        : `${window.location.origin}/root/${currentActiveRootId}`;
+                      navigator
+                        .share({
+                          title: `Deep Roots — ${card.title}`,
+                          text: card.root.headline,
+                          url: shareUrl,
+                        })
+                        .catch(() => {});
+                    }}
+                    className="h-12 px-4 bg-[#151D18] hover:bg-[#1D2822] border border-[#2A372F] text-[#EAF1EC] font-bold rounded-btn text-[13px]"
+                  >
+                    Send
+                  </button>
+                )}
+              </div>
 
               <button
                 onClick={() => setShowShareModal(false)}

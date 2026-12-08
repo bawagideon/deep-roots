@@ -177,6 +177,25 @@ test.describe("Full Journey: Two-Account Isolation, Truthful Tree Edges & Field-
     await pageA.locator("button:has-text('Sources (1)')").first().click();
     await expect(pageA.locator("text=Engineering Archive Record")).toBeVisible();
 
+    // Verify BottomTabBar is hidden on /root/[id] so sticky actions stay unobstructed
+    await expect(pageA.locator("nav a[href='/tree']")).toHaveCount(0);
+    await expect(pageA.locator("button:has-text('Open in Tree')")).toBeVisible();
+
+    // Click systemic layer card to filter parts by layer, then clear
+    await pageA.locator("button:has-text('Hydrostatic & Material Physics')").first().click();
+    await expect(pageA.locator("button:has-text('Layer: Hydrostatic & Material Physics')")).toBeVisible();
+    await pageA.locator("button:has-text('Layer: Hydrostatic & Material Physics')").click();
+
+    // Verify custom rabbit-hole question input is present
+    await expect(
+      pageA.locator("input[placeholder='Ask your own follow-up question about this...']")
+    ).toBeVisible();
+
+    // Open Share modal and verify 3D FoilTiltCard renders inside
+    await pageA.locator("button:has-text('Share')").last().click();
+    await expect(pageA.locator("[aria-label*='Foil card']")).toBeVisible();
+    await pageA.locator("button:has-text('Close')").click();
+
     // 1.6 Verify Truthful Tree Graph renders ONLY real persisted edge and separates Unlinked Discovery
     await pageA.goto("/tree");
     await pageA.waitForTimeout(600);
@@ -186,6 +205,17 @@ test.describe("Full Journey: Two-Account Isolation, Truthful Tree Edges & Field-
     // Expect exactly 1 personal edge rendered (never 2 fake radial spokes to disc3!)
     const renderedEdgeCount = await pageA.locator("svg g[data-edge-id]").count();
     expect(renderedEdgeCount).toBe(1);
+
+    // Exercise Zoom & Reset controls on Tree graph
+    await pageA.locator("button[aria-label='Zoom in']").click();
+    await expect(pageA.locator("text=125%")).toBeVisible();
+    await pageA.locator("button[aria-label='Reset graph view']").click();
+
+    // Exercise Search filter and restore full view
+    const treeSearch = pageA.locator("input[placeholder*='Search discoveries']");
+    await treeSearch.fill("Obsidian");
+    await expect(pageA.locator("svg g[data-node-id]")).toHaveCount(1);
+    await pageA.locator("button[aria-label='Clear search']").click();
 
     // Click connected node disc1 and verify Real connections panel shows disc2
     await pageA.locator("svg g[data-node-id='root-account-a-exclusive-101']").click();

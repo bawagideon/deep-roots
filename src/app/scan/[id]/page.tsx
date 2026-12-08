@@ -2,10 +2,17 @@
 
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Check, Loader2, Sparkles } from "lucide-react";
 import { RootsCard, StoredRoot, GraphEdge } from "@/types/roots";
 import { saveRoot, saveEdge, getStoredRoots } from "@/lib/storage/store";
 import { LENSES } from "@/lib/constants";
+
+const PIPELINE_STEPS = [
+  { id: "decompose", label: "Decomposing subject & claims", threshold: 20 },
+  { id: "layers", label: "Mapping components & hidden layers", threshold: 35 },
+  { id: "root", label: "Uncovering the Root discovery", threshold: 70 },
+  { id: "link", label: "Connecting to knowledge tree", threshold: 90 },
+];
 
 export default function AnalyzingPage() {
   const params = useParams();
@@ -15,9 +22,17 @@ export default function AnalyzingPage() {
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [inputText, setInputText] = useState<string>("");
   const [progress, setProgress] = useState(20);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [statusMessage, setStatusMessage] = useState("Decomposing input...");
   const [partialCard, setPartialCard] = useState<Partial<RootsCard> | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const tick = setInterval(() => {
+      setElapsedSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(tick);
+  }, []);
 
   useEffect(() => {
     let isCancelled = false;
@@ -122,7 +137,7 @@ export default function AnalyzingPage() {
           if (!isCancelled) {
             router.push(`/root/${finalRootId}`);
           }
-        }, 600);
+        }, 550);
       } catch (err: any) {
         if (!isCancelled) {
           setError(err.message || "Failed to decompose. Please try again.");
@@ -144,18 +159,21 @@ export default function AnalyzingPage() {
         <div className="flex items-center justify-between mb-6">
           <button
             onClick={() => router.back()}
-            className="w-10 h-10 rounded-full bg-[#151D18] border border-[#2A372F] flex items-center justify-center text-[#EAF1EC]"
+            aria-label="Back"
+            className="w-10 h-10 rounded-full bg-[#151D18] border border-[#2A372F] flex items-center justify-center text-[#EAF1EC] hover:bg-[#1D2822] transition-colors"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <span className="text-[14px] font-bold text-[#EAF1EC]">
-            {previewImage ? "Photo scan" : "Text scan"}
+            {previewImage ? "Photo scan" : "Deep Decomposition"}
           </span>
-          <div className="w-10" />
+          <span className="px-2.5 py-1 rounded-full bg-[#151D18] border border-[#2A372F] text-[11px] font-bold text-[#9AAAA0] tabular-nums-strict">
+            {elapsedSeconds}s
+          </span>
         </div>
 
         {/* Media Preview Box */}
-        <div className="w-full h-44 rounded-[20px] bg-[#151D18] border border-[#2A372F] flex items-center justify-center overflow-hidden mb-5 relative">
+        <div className="w-full h-44 rounded-[20px] bg-[#151D18] field-grid-bg border border-[#2A372F] flex items-center justify-center overflow-hidden mb-5 relative">
           {previewImage ? (
             <img
               src={previewImage}
@@ -163,9 +181,11 @@ export default function AnalyzingPage() {
               className="w-full h-full object-cover"
             />
           ) : (
-            <div className="p-6 text-center">
-              <div className="text-3xl mb-2">🔍</div>
-              <p className="text-[14px] text-[#9AAAA0] font-medium max-w-[260px] truncate">
+            <div className="p-6 text-center flex flex-col items-center">
+              <div className="w-12 h-12 rounded-2xl bg-[#231A00] border border-[#FFC857]/50 flex items-center justify-center text-[#FFC857] mb-3 shadow-[0_0_24px_rgba(255,200,87,0.2)]">
+                <Sparkles className="w-6 h-6 animate-pulse" />
+              </div>
+              <p className="text-[14px] text-[#EAF1EC] font-medium max-w-[260px] line-clamp-2">
                 &ldquo;{inputText || "Decomposing..."}&rdquo;
               </p>
             </div>
@@ -174,7 +194,7 @@ export default function AnalyzingPage() {
 
         {/* Title & subtitle */}
         <div className="mb-3">
-          <h2 className="text-[24px] font-extrabold text-[#EAF1EC] tracking-tight leading-tight">
+          <h2 className="font-editorial text-[24px] font-bold text-[#EAF1EC] tracking-tight leading-tight">
             {partialCard?.title || inputText || "Decomposing..."}
           </h2>
           <p className="text-[13px] text-[#FFC857] mt-1 font-medium">
@@ -183,7 +203,7 @@ export default function AnalyzingPage() {
         </div>
 
         {/* Progress Bar */}
-        <div className="w-full h-1.5 bg-[#1D2822] rounded-full overflow-hidden mb-6">
+        <div className="w-full h-1.5 bg-[#1D2822] rounded-full overflow-hidden mb-5">
           <div
             className="h-full bg-[#FFC857] transition-all duration-500 ease-out"
             style={{ width: `${progress}%` }}
@@ -191,7 +211,7 @@ export default function AnalyzingPage() {
         </div>
 
         {error ? (
-          <div className="p-4 rounded-card bg-red-950/40 border border-red-500/40 text-red-200">
+          <div className="p-4 rounded-card bg-red-950/40 border border-red-500/40 text-red-200 animate-fade-in">
             <p className="font-semibold text-[15px] mb-1">Decomposition halted</p>
             <p className="text-[13px] opacity-90 mb-3">{error}</p>
             <button
@@ -203,6 +223,43 @@ export default function AnalyzingPage() {
           </div>
         ) : (
           <div className="flex flex-col gap-3">
+            {/* 4-Step Pipeline Checklist */}
+            <div className="p-3.5 rounded-[16px] bg-[#151D18] border border-[#2A372F] space-y-2">
+              {PIPELINE_STEPS.map((step, idx) => {
+                const isDone = progress > step.threshold || progress === 100;
+                const isActive =
+                  !isDone &&
+                  progress >= step.threshold &&
+                  (idx === PIPELINE_STEPS.length - 1 ||
+                    progress < PIPELINE_STEPS[idx + 1].threshold);
+
+                return (
+                  <div key={step.id} className="flex items-center gap-2.5 text-[12px]">
+                    {isDone ? (
+                      <span className="w-4 h-4 rounded-full bg-[#9BE564]/20 text-[#9BE564] flex items-center justify-center flex-shrink-0">
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                    ) : isActive ? (
+                      <Loader2 className="w-4 h-4 text-[#FFC857] animate-spin flex-shrink-0" />
+                    ) : (
+                      <span className="w-4 h-4 rounded-full border border-[#2A372F] flex-shrink-0" />
+                    )}
+                    <span
+                      className={
+                        isDone
+                          ? "text-[#9AAAA0] line-through decoration-[#2A372F]"
+                          : isActive
+                          ? "text-[#EAF1EC] font-semibold"
+                          : "text-[#6D7D74]"
+                      }
+                    >
+                      {step.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
             {/* The Root Reveal Skeleton */}
             <div className="bg-[#231A00]/80 border-2 border-dashed border-[#FFC857]/60 rounded-card p-4 transition-all">
               <span className="text-[10px] font-bold tracking-wider text-[#FFC857] uppercase block mb-1">

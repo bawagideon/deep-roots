@@ -40,7 +40,7 @@ export default function RootLayout({
       }}
     >
       <html lang="en" className="dark">
-        <body className="min-h-screen bg-[#0E1411] text-[#EAF1EC] antialiased selection:bg-[#FFC857] selection:text-[#0E1411]">
+        <body className="min-h-screen ambient-backdrop text-[#EAF1EC] antialiased selection:bg-[#FFC857] selection:text-[#0E1411]">
           <main className="mx-auto flex min-h-screen max-w-[440px] flex-col relative shadow-2xl bg-[#0E1411] border-x border-[#1A231E]">
             {children}
             <BottomTabBar />

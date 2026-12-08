@@ -20,7 +20,7 @@ export function BottomTabBar() {
     return () => window.removeEventListener("deeproots_seed_landed", handleLanded);
   }, []);
 
-  // Hide tab bar on scan viewfinder screen, welcome screen, settings, preferences, upgrade, try, share, or legal screens
+  // Hide tab bar on full-screen/sticky-CTA flows so it never collides with sticky bars
   if (
     pathname === "/scan" ||
     pathname === "/welcome" ||
@@ -33,6 +33,7 @@ export function BottomTabBar() {
     pathname === "/privacy" ||
     pathname === "/ai-disclosure" ||
     pathname.startsWith("/scan/") ||
+    pathname.startsWith("/root/") ||
     pathname.startsWith("/r/") ||
     pathname.startsWith("/sign-in") ||
     pathname.startsWith("/sign-up")
@@ -48,12 +49,15 @@ export function BottomTabBar() {
       {/* Home tab */}
       <Link
         href="/"
-        className={`flex flex-col items-center gap-1 transition-colors ${
+        className={`flex flex-col items-center gap-1 transition-colors relative ${
           isHome ? "text-[#FFC857]" : "text-[#9AAAA0] hover:text-[#EAF1EC]"
         }`}
       >
         <Home className="w-6 h-6 stroke-[2.2]" />
         <span className="text-[12px] font-medium tracking-tight">Home</span>
+        {isHome && (
+          <span className="w-4 h-0.5 rounded-full bg-[#FFC857] -mt-0.5" />
+        )}
       </Link>
 
       {/* Floating Center Scan Button */}
@@ -109,6 +113,9 @@ export function BottomTabBar() {
         </svg>
 
         <span className="text-[12px] font-medium tracking-tight">Tree</span>
+        {isTree && (
+          <span className="w-4 h-0.5 rounded-full bg-[#FFC857] -mt-0.5" />
+        )}
       </Link>
     </nav>
   );
