@@ -1,20 +1,20 @@
 // Deep Roots Service Worker - Offline Resilience & App Shell Caching
-const CACHE_NAME = 'deep-roots-v1';
+const CACHE_NAME = 'deep-roots-v2';
 const PRECACHE_ASSETS = [
   '/',
   '/tree',
-  '/history',
-  '/settings',
+  '/scan',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png',
+  '/apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_ASSETS))
+      .then((cache) => Promise.allSettled(PRECACHE_ASSETS.map((url) => cache.add(url))))
       .then(() => self.skipWaiting())
   );
 });
@@ -40,8 +40,14 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Skip non-GET requests and internal /api/ routes
-  if (request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+  // Skip cross-origin, non-GET, API routes, and Clerk auth routes
+  if (
+    url.origin !== self.location.origin ||
+    request.method !== 'GET' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/sign-in') ||
+    url.pathname.startsWith('/sign-up')
+  ) {
     return;
   }
 
@@ -61,7 +67,6 @@ self.addEventListener('fetch', (event) => {
           if (cachedResponse) {
             return cachedResponse;
           }
-          // Fall back to home shell which hydrates client-side localStorage roots
           return (await caches.match('/')) || Response.error();
         })
     );

@@ -8,15 +8,24 @@ export const metadata: Metadata = {
   title: "Deep Roots — Everything has roots",
   description: "Snap, paste, or type anything. See what it's made of, where it came from, and what it connects to.",
   manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    title: "Deep Roots",
+    statusBarStyle: "black-translucent",
+  },
   icons: {
-    icon: "/icon-192.png",
-    apple: "/apple-touch-icon.png",
+    icon: [
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "192x192", type: "image/png" }],
   },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  viewportFit: "cover",
   themeColor: "#0E1411",
 };
 

@@ -353,4 +353,65 @@ test.describe("Full Journey: Two-Account Isolation, Truthful Tree Edges & Field-
 
     await mobileContext.close();
   });
+
+  // =========================================================================
+  // 4. LIVE PWA INSTALLABILITY (MANIFEST, ICONS, APPLE META & SERVICE WORKER)
+  // =========================================================================
+  test("Live PWA manifest, icons, iOS standalone metadata, and active Service Worker", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("deeproots_welcomed", "true");
+    });
+
+    await page.goto("/", { waitUntil: "load" });
+    await page.waitForTimeout(500);
+
+    // Verify Apple iOS + Manifest link tags in rendered DOM
+    const headTags = await page.evaluate(() => {
+      const manifestHref = document
+        .querySelector('link[rel="manifest"]')
+        ?.getAttribute("href");
+      const appleCapable = document
+        .querySelector('meta[name="apple-mobile-web-app-capable"]')
+        ?.getAttribute("content");
+      const appleStatus = document
+        .querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+        ?.getAttribute("content");
+      const appleTouch = document
+        .querySelector('link[rel="apple-touch-icon"]')
+        ?.getAttribute("href");
+      return { manifestHref, appleCapable, appleStatus, appleTouch };
+    });
+
+    expect(headTags.manifestHref).toBe("/manifest.json");
+    expect(headTags.appleCapable).toBe("yes");
+    expect(headTags.appleStatus).toBe("black-translucent");
+    expect(headTags.appleTouch).toBe("/apple-touch-icon.png");
+
+    // Verify HTTP 200 & headers for manifest, icons, and sw.js
+    const manifestRes = await page.request.get("/manifest.json");
+    expect(manifestRes.status()).toBe(200);
+    const manifestJson = await manifestRes.json();
+    expect(manifestJson.display).toBe("standalone");
+    expect(manifestJson.start_url).toBe("/");
+
+    for (const asset of ["/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/sw.js"]) {
+      const assetRes = await page.request.get(asset);
+      expect(assetRes.status(), `Expected ${asset} to return 200`).toBe(200);
+    }
+
+    // Wait for real Service Worker activation in Chromium
+    const swState = await page.evaluate(async () => {
+      const reg = await navigator.serviceWorker.ready;
+      return {
+        scope: reg.scope,
+        activeScript: reg.active?.scriptURL || null,
+        state: reg.active?.state || null,
+      };
+    });
+
+    expect(swState.activeScript).toContain("/sw.js");
+    expect(["activating", "activated"]).toContain(swState.state);
+  });
 });
