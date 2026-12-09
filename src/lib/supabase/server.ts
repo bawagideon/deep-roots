@@ -19,9 +19,23 @@ export const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey || anonKey
           : url instanceof URL
           ? url.href
           : (url as Request).url;
-      if (urlStr.includes("placeholder.supabase.co")) {
-        return Promise.reject(
-          new Error("Supabase environment is not configured (placeholder URL)")
+      if (
+        urlStr.includes("placeholder.supabase.co") ||
+        urlStr.includes("your_") ||
+        (serviceRoleKey === "placeholder-service-key" &&
+          anonKey === "placeholder-anon-key")
+      ) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              message: "Supabase environment is not configured (placeholder URL)",
+              code: "SUPABASE_UNCONFIGURED",
+            }),
+            {
+              status: 400,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       const signal = AbortSignal.timeout(4000);

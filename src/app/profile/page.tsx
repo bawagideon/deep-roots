@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { SignedIn, SignedOut, SignInButton, SignUpButton, UserButton, useUser, useClerk } from "@clerk/nextjs";
+import { useIsClerkAvailable } from "@/components/auth/ClerkAvailabilityContext";
 import { UserStats, Lens } from "@/types/roots";
 import {
   getUserStats,
@@ -29,6 +30,114 @@ import { LENSES } from "@/lib/constants";
 type SyncState = "idle" | "syncing" | "synced" | "failed" | "offline";
 
 export default function ProfilePage() {
+  const isClerkAvailable = useIsClerkAvailable();
+  return isClerkAvailable ? <ClerkEnabledProfilePage /> : <LocalGuestProfilePage />;
+}
+
+function LocalGuestProfilePage() {
+  const router = useRouter();
+  const [stats, setStats] = useState<UserStats | null>(null);
+  const [userRootsCount, setUserRootsCount] = useState(0);
+  const [edgesCount, setEdgesCount] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => {
+      const personal = getPersonalRoots();
+      setUserRootsCount(personal.length);
+      setEdgesCount(getPersonalEdges().length);
+      setStats(getUserStats());
+    };
+    refresh();
+    window.addEventListener("deeproots_storage_updated", refresh);
+    return () => window.removeEventListener("deeproots_storage_updated", refresh);
+  }, []);
+
+  if (!stats) return null;
+
+  return (
+    <div className="flex flex-col min-h-screen px-6 pt-6 pb-12 bg-[#0E1411] justify-between">
+      <div>
+        <div className="flex items-center justify-between mb-8">
+          <button
+            onClick={() => router.back()}
+            aria-label="Back"
+            className="w-10 h-10 rounded-full bg-[#151D18] border border-[#2A372F] flex items-center justify-center text-[#EAF1EC] hover:bg-[#1D2822] transition-colors"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <h1 className="text-[18px] font-bold text-[#EAF1EC] tracking-tight">
+            Profile
+          </h1>
+          <div className="w-10 h-10" />
+        </div>
+
+        <div className="flex items-center gap-4 mb-7">
+          <div className="w-20 h-20 rounded-full bg-[#151D18] border-2 border-[#2A372F] flex items-center justify-center text-[#9AAAA0] flex-shrink-0 shadow-sm">
+            <User className="w-8 h-8" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-[22px] font-extrabold text-[#EAF1EC] tracking-tight leading-tight">
+              Guest Explorer
+            </h2>
+            <p className="text-[13px] text-[#9AAAA0] mt-0.5">
+              Saved in local browser memory
+            </p>
+            <span className="inline-block mt-2 px-3 py-1 rounded-full bg-[#151D18] border border-[#2A372F] text-[12px] font-semibold text-[#9AAAA0]">
+              Local Explorer Mode
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-[#151D18] border border-[#2A372F] rounded-[22px] p-5 mb-6 shadow-sm">
+          <h3 className="text-[16px] font-bold text-[#EAF1EC] tracking-tight mb-1">
+            Cloud Sync Pending Configuration
+          </h3>
+          <p className="text-[13px] text-[#9AAAA0] leading-snug">
+            Your roots are safely stored on this device. Cloud sign-in activates once Clerk keys are configured on this deployment.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 mb-7">
+          <div className="p-4 bg-[#151D18] border border-[#2A372F] rounded-[18px]">
+            <span className="text-[28px] font-extrabold text-[#EAF1EC] tracking-tight block leading-none">
+              {userRootsCount}
+            </span>
+            <span className="text-[13px] font-semibold text-[#9AAAA0] mt-1.5 block">
+              Roots
+            </span>
+          </div>
+          <div className="p-4 bg-[#151D18] border border-[#2A372F] rounded-[18px]">
+            <span className="text-[28px] font-extrabold text-[#EAF1EC] tracking-tight block leading-none">
+              {stats.streak}
+            </span>
+            <span className="text-[13px] font-semibold text-[#9AAAA0] mt-1.5 block">
+              Day streak
+            </span>
+          </div>
+          <div className="p-4 bg-[#151D18] border border-[#2A372F] rounded-[18px]">
+            <span className="text-[28px] font-extrabold text-[#EAF1EC] tracking-tight block leading-none">
+              {edgesCount}
+            </span>
+            <span className="text-[13px] font-semibold text-[#9AAAA0] mt-1.5 block">
+              Links
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <Link
+          href="/settings"
+          className="w-full h-14 bg-[#151D18] hover:bg-[#1D2822] border border-[#2A372F] text-[#EAF1EC] font-bold text-[15px] rounded-btn flex items-center justify-center transition-colors"
+        >
+          Settings
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function ClerkEnabledProfilePage() {
   const router = useRouter();
   const { user } = useUser();
   const { signOut } = useClerk();

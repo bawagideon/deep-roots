@@ -3,6 +3,8 @@ import { ClerkProvider } from "@clerk/nextjs";
 import "./globals.css";
 import { BottomTabBar } from "@/components/navigation/BottomTabBar";
 import { ServiceWorkerRegister } from "@/components/pwa/ServiceWorkerRegister";
+import { ClerkAvailabilityProvider } from "@/components/auth/ClerkAvailabilityContext";
+import { getValidClerkPublishableKey } from "@/lib/auth/clerk-config";
 
 export const metadata: Metadata = {
   title: "Deep Roots — Everything has roots",
@@ -34,8 +36,29 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const publishableKey = getValidClerkPublishableKey();
+
+  const shell = (
+    <html lang="en" className="dark">
+      <body className="min-h-screen ambient-backdrop text-[#EAF1EC] antialiased selection:bg-[#FFC857] selection:text-[#0E1411]">
+        <ClerkAvailabilityProvider available={Boolean(publishableKey)}>
+          <main className="mx-auto flex min-h-screen max-w-[440px] flex-col relative shadow-2xl bg-[#0E1411] border-x border-[#1A231E]">
+            {children}
+            <BottomTabBar />
+            <ServiceWorkerRegister />
+          </main>
+        </ClerkAvailabilityProvider>
+      </body>
+    </html>
+  );
+
+  if (!publishableKey) {
+    return shell;
+  }
+
   return (
     <ClerkProvider
+      publishableKey={publishableKey}
       afterSignOutUrl="/welcome"
       appearance={{
         variables: {
@@ -48,16 +71,7 @@ export default function RootLayout({
         },
       }}
     >
-      <html lang="en" className="dark">
-        <body className="min-h-screen ambient-backdrop text-[#EAF1EC] antialiased selection:bg-[#FFC857] selection:text-[#0E1411]">
-          <main className="mx-auto flex min-h-screen max-w-[440px] flex-col relative shadow-2xl bg-[#0E1411] border-x border-[#1A231E]">
-            {children}
-            <BottomTabBar />
-            <ServiceWorkerRegister />
-          </main>
-        </body>
-      </html>
+      {shell}
     </ClerkProvider>
   );
 }
-

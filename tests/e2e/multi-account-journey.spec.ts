@@ -414,4 +414,23 @@ test.describe("Full Journey: Two-Account Isolation, Truthful Tree Edges & Field-
     expect(swState.activeScript).toContain("/sw.js");
     expect(["activating", "activated"]).toContain(swState.state);
   });
+
+  // =========================================================================
+  // 5. MISSING CLERK ENV RESILIENCE (/profile, /settings, /sign-in, /sign-up)
+  // =========================================================================
+  test("Core auth-adjacent routes render cleanly without crashing when Clerk env keys are absent", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    for (const route of ["/welcome", "/", "/profile", "/settings", "/sign-in", "/sign-up", "/try"]) {
+      const response = await page.goto(route, { waitUntil: "load" });
+      expect(response?.status(), `Expected non-500 response for ${route}`).toBeLessThan(500);
+      const bodyText = await page.textContent("body");
+      expect(bodyText).not.toContain("Application error: a client-side exception has occurred");
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
 });

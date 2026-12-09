@@ -18,15 +18,39 @@ import {
   FileJson,
 } from "lucide-react";
 import { useClerk, useUser } from "@clerk/nextjs";
+import { useIsClerkAvailable } from "@/components/auth/ClerkAvailabilityContext";
 import { UserStats } from "@/types/roots";
 import { getUserStats, clearAllData, clearUserDataOnSignOut } from "@/lib/storage/store";
 import { PaywallModal } from "@/components/paywall/PaywallModal";
 import { exportTreeAsJSON, exportTreeAsMarkdown } from "@/lib/export";
 
 export default function SettingsPage() {
-  const router = useRouter();
+  const isClerkAvailable = useIsClerkAvailable();
+  return isClerkAvailable ? <ClerkEnabledSettingsPage /> : <SettingsPageView />;
+}
+
+function ClerkEnabledSettingsPage() {
   const { signOut } = useClerk();
   const { user } = useUser();
+
+  return (
+    <SettingsPageView
+      userEmail={user?.primaryEmailAddress?.emailAddress}
+      onClerkSignOut={async () => {
+        await signOut({ redirectUrl: "/welcome" });
+      }}
+    />
+  );
+}
+
+function SettingsPageView({
+  userEmail,
+  onClerkSignOut,
+}: {
+  userEmail?: string;
+  onClerkSignOut?: () => Promise<void>;
+}) {
+  const router = useRouter();
   const [stats, setStats] = useState<UserStats | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
@@ -118,7 +142,7 @@ export default function SettingsPage() {
                 Account
               </span>
               <span className="text-[12px] text-[#9AAAA0] truncate block mt-0.5">
-                {user?.primaryEmailAddress?.emailAddress || stats.profile?.email || "Guest. Save your Tree"}
+                {userEmail || stats.profile?.email || "Guest. Save your Tree"}
               </span>
             </div>
           </div>
@@ -246,7 +270,11 @@ export default function SettingsPage() {
             setIsSigningOut(true);
             try {
               await clearUserDataOnSignOut();
-              await signOut({ redirectUrl: "/welcome" });
+              if (onClerkSignOut) {
+                await onClerkSignOut();
+              } else {
+                router.push("/welcome");
+              }
             } catch {
               router.push("/welcome");
             }

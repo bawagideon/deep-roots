@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { supabaseAdmin, getServerUser, isServerAdmin, getServerSetting } from "@/lib/supabase/server";
+import { getValidClerkPublishableKey } from "@/lib/auth/clerk-config";
 
 export const dynamic = "force-dynamic";
 
@@ -31,12 +32,28 @@ export async function GET(req: NextRequest) {
       latencyMs: Date.now() - dbStart,
       status: error ? error.message : "ready",
     };
+    if (error) results.status = "degraded";
   } catch (err: any) {
     results.database = {
       connected: false,
       status: err.message,
     };
+    results.status = "degraded";
   }
+
+  // 2b. Check Clerk Auth Environment Configuration
+  const secretKey = process.env.CLERK_SECRET_KEY || "";
+  results.auth = {
+    provider: "clerk",
+    publishableKeyConfigured: Boolean(getValidClerkPublishableKey()),
+    secretKeyConfigured: Boolean(
+      secretKey &&
+        !secretKey.includes("placeholder") &&
+        !secretKey.includes("mock") &&
+        !secretKey.includes("your_") &&
+        secretKey.length > 25
+    ),
+  };
 
   // 3. Probe Primary AI Model (1-token ping)
   const geminiKey = process.env.GEMINI_API_KEY;
